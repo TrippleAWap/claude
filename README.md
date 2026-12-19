@@ -5,7 +5,7 @@ Personal [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills
 | Skill | What it does |
 |---|---|
 | [mockup-sheet](mockup-sheet/SKILL.md) | Builds HTML mockups of a UI in several variants, screenshots them with headless Chrome/Edge, and lays them out on one labelled contact-sheet PNG. Needs Node 22+ and Chrome, Edge or Chromium. |
-| [re-format-docs](re-format-docs/SKILL.md) | Writes reverse-engineered binary formats, protocols and structs as plain C++ headers: packed structs and enums with offset comments, provenance notes and `static_assert`s on every size and offset. |
+| [re-format-docs](re-format-docs/SKILL.md) | Writes reverse-engineered binary formats, protocols and structs as plain C++ headers of complete structs: fixed layouts packed with offset comments and `static_assert`s, variable data as `std::vector`/`std::string`/`std::optional` members with the encoding in comments. |
 
 ## Install
 
