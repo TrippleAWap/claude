@@ -1,0 +1,8 @@
+# managed by the Claude app, not mine
+synced/
+.trash/
+# build artifacts
+*.zip
+*.skill
+__pycache__/
+*-workspace/
