@@ -1,30 +1,31 @@
 ---
 name: re-format-docs
-description: Use whenever reverse engineering produces knowledge about a binary file format, wire/network protocol, packet, struct, enum, opcode table, flag set, or memory layout — decompiling, reading hex dumps or captures, writing a parser — and that knowledge must be written down. Forces every enum and structure into compiled, offset-checked C++ definitions with sources, status tags and a worked hex example. Also use when auditing or cleaning up existing RE notes.
+description: Use whenever reverse engineering produces knowledge about a binary file format, wire/network protocol, packet, struct, enum, opcode table, flag set, or memory layout — decompiling, reading hex dumps or captures, writing a parser — and that knowledge must be written down. Writes it as a plain, compilable C++ header: packed structs and enum classes with offset comments, provenance and status notes beside the fields, and static_asserts that pin every size and offset. Also use when auditing or cleaning up existing RE notes or struct headers.
 ---
 
-# Clean documentation for reverse-engineered formats
+# Reverse-engineered formats as plain C++ headers
 
-RE findings rot when they live in chat, commit messages or scattered notes. Every
-enum, struct and byte layout you learn goes into a **format reference page** as a
-**compilable C++ definition**, in the same change that teaches the code about
-it. If code parses a field that no page documents, the work is not done.
+RE findings rot when they live in chat, commit messages or scattered notes. Everything
+you learn about a layout goes into a **plain C++ header**, in the same change that
+teaches the code about it: one `.hpp` per format or protocol layer, standard C++ only,
+comments beside the fields where they add something. If code parses a field that no
+header documents, the work is not done.
 
-C++ is the notation because most readers already speak it, it can be pasted
-into tools (ImHex, IDA, Ghidra, 010 Editor all import C-style structs), and the
-checker compiles it — so documented offsets and sizes are verified, not trusted.
+C++ is the notation because most readers already speak it, IDA, Ghidra, ImHex,
+010 Editor and ReClass all import C structs, and a compiler verifies it: the
+`static_assert`s in the file make wrong offsets and sizes a build error rather than a
+silent lie. The style follows what well-known RE headers already do: per-member offset
+comments (pdbex, Vergilius), provenance tags such as `rev` and `since` (phnt), and an
+offset assert for every member (Fuchsia's on-disk format headers).
 
 ## Where it goes
 
-- Use the project's existing format-reference directory and conventions if it
-  has one (check CLAUDE.md, a project skill, `docs/formats/`, `docs/spec/`).
+- Use the project's existing location and conventions if it has them (check CLAUDE.md,
+  `docs/formats/`, `include/formats/`, a `formats/` dir beside the parser).
   Project conventions override this skill.
-- Otherwise create `docs/formats/` with a `README.md` index (links in stack
-  order — pages compile in that order) and one page per format or layer.
-  Keep investigation logs and dated captures elsewhere (e.g. `docs/notes/`).
-- The vocabulary header is `<skill dir>/include/format_prelude.hpp`. Copy it to
-  `docs/formats/include/format_prelude.hpp` if the project needs extra types;
-  the checker prefers the project copy.
+- Otherwise `docs/formats/<format>.hpp`, one file per format or layer. Lower layers
+  are `#include`d by higher ones rather than redefined.
+- Investigation logs and dated captures stay elsewhere (e.g. `docs/notes/`).
 
 ## Ground truth order
 
@@ -33,101 +34,181 @@ checker compiles it — so documented offsets and sizes are verified, not truste
 3. Decompiled / disassembled target code (cite function + address/RVA).
 4. Public third-party notes (cite the URL).
 
-Never invent a value. Unknown = `TODO`, saying what is missing.
+Never invent a value. If you don't know it, write `TODO` and say what's missing.
 
-## Required page layout (in this order)
-
-1. `# <Format name>` + one paragraph: what it is, where it sits, what is out of
-   scope and where that lives.
-2. `## Conventions` — byte order, string encoding, alignment, bit numbering.
-3. `## Overview` — nesting outline or layer diagram (code block).
-4. `## Enums` — one `### enum <Name>` per enum.
-5. `## Structures` — one `### struct <Name>` per structure.
-6. `## Worked example` — a real hex dump annotated field by field with decoded
-   values; cite where the bytes came from. Redact secrets/identifiers.
-7. `## Implementation map` — table: type → `path:line` of the parser.
-8. `## Open questions` — every `TODO` / `[uncertain]` item and disagreement.
-
-Each `### enum X` / `### struct X` section = a `Source: \`path:line\`` line + a
-```cpp block defining exactly that name.
-
-## The C++ dialect (from format_prelude.hpp)
-
-- Types `u8 u16 u32 u64 i8 … f16 f32 f64`. **Byte order is in the type name**:
-  `be32`, `le16`, `bei32` (signed BE), `lef32` (LE float)…
-- Structs are packed (`#pragma pack(1)`). Padding is explicit
-  (`u8 pad[3];`) or `ALIGN(n)`.
-- Variable/conditional members: `VAR(type, name, count-or-condition)`:
-  `VAR(u8, payload, length - 12);`, `VAR(varint, count);`,
-  `VAR(be32, crc, "present if flags & 0x2");`, `VAR(le64, size, "version >= 22");`.
-  Variable primitives: `varint`, `zigzag_varint`, `cstring`, `utf8`.
-- Bit-packed: C bitfields with `// bits a..b` and the bit order in Conventions.
-- Names are unique across all pages (one translation unit). Prefix generic
-  names (`PhotonHeader`, not `Header`). Heading name == C++ name.
-
-~~~markdown
-### enum CommandType
-Source: `src/proto/command.rs:24`.
+## File layout
 
 ```cpp
-enum class CommandType : u8 {
-    Ack      = 1, // acknowledges a reliable command; struct Ack
-    Connect  = 2, // opens the connection
-    Unknown9 = 9, // [uncertain] seen in capture X, purpose unknown
+// <Format name>: one or two lines on what it is and where it sits.
+// Out of scope: <what isn't here> (see <other file>).
+// Byte order: big-endian unless a field says LE. Strings: UTF-8, not NUL-terminated.
+// Sources: src/net/photon.cpp, captures/login.bin, PhotonClient.dll 2.41 (rev).
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include "udp_datagram.hpp"   // lower layer, if any
+
+namespace photon {            // one namespace per format: no name clashes
+
+// enums first, then structs in nesting order (outermost last or first, but consistent)
+
+} // namespace photon
+
+// Example ...                // optional, real bytes only (see below)
+```
+
+## Enums
+
+```cpp
+// src/net/photon.cpp:24
+enum class CommandType : std::uint8_t {
+    Ack      = 1,  // acknowledges a reliable command; body is AckBody
+    Connect  = 2,
+    Unknown9 = 9,  // [uncertain] seen once in login.bin, purpose unknown
+};
+
+// Bit mask; rev PhotonClient!SendCommand+0x4C
+enum class CommandFlags : std::uint8_t {
+    Reliable    = 0x01,
+    Unsequenced = 0x02,
+    Encrypted   = 0x04, // TODO which cipher; key setup at sub_1400128A0
 };
 ```
 
-### struct CommandHeader
-Source: `src/proto/command.rs:251`.
+- Always `enum class Name : <fixed-width type>`. Flag sets get mask values (`0x04`)
+  and the word "Bit mask" in the comment above.
+- Values that changed between versions: current enum first, older ones in
+  `<Name>V1`, `<Name>V2`… with a `// until <version>` note.
+
+## Structs
 
 ```cpp
-struct CommandHeader { // size: 12
-    CommandType command_type; // 0x00
-    u8    channel_id;         // 0x01  0xFF = control channel
-    u8    flags;              // 0x02  CommandFlags
-    u8    reserved;           // 0x03
-    bei32 length;             // 0x04  whole command incl. header
-    bei32 reliable_seq;       // 0x08
-};
+#pragma pack(push, 1)
 
-struct SendReliable {
-    CommandHeader header;     // 0x00
-    VAR(u8, payload, header.length - 12);
+// src/net/photon.cpp:251
+struct CommandHeader {                 // 0x0C bytes
+    CommandType   command_type;        // 0x00
+    std::uint8_t  channel_id;          // 0x01 0xFF = control channel
+    std::uint8_t  flags;               // 0x02 CommandFlags
+    std::uint8_t  reserved;            // 0x03 always 0 in captures
+    std::int32_t  length;              // 0x04 whole command incl. this header
+    std::int32_t  reliable_seq;        // 0x08
 };
+static_assert(sizeof(CommandHeader) == 0x0C);
+static_assert(offsetof(CommandHeader, channel_id)   == 0x01);
+static_assert(offsetof(CommandHeader, flags)        == 0x02);
+static_assert(offsetof(CommandHeader, reserved)     == 0x03);
+static_assert(offsetof(CommandHeader, length)       == 0x04);
+static_assert(offsetof(CommandHeader, reliable_seq) == 0x08);
+
+// src/net/photon.cpp:310
+struct SendReliable {                  // 0x0C bytes + payload
+    CommandHeader header;              // 0x00
+    // then: std::uint8_t payload[header.length - 0x0C]
+};
+static_assert(sizeof(SendReliable) == 0x0C);
+
+#pragma pack(pop)
 ```
-~~~
 
-Rules the checker enforces:
+Rules, and why:
 
-- `enum class Name : <type>` always. Flag sets use mask values (`= 0x04`).
-  Version/era-dependent values: current enum first, historic in `<Name>Hist…`.
-- A fixed member's comment **starts with its hex offset** → becomes
-  `static_assert(offsetof(...))`. Fixed structs put `// size: N` on the
-  opening line → `static_assert(sizeof(...))`.
-- After the first `VAR`/`ALIGN`, no more offset comments (wire order only).
-- Keyed containers (dictionaries, property bags): a struct of
-  `VAR(<type>, <key name>, "key 4, required")` entries.
-- Status: unmarked = confirmed; otherwise `[uncertain] <why>` or `TODO <what>`.
-- Quantized values: put the decode formula in the comment.
+- **Fixed-width types only** (`std::uint8_t` … `std::int64_t`, `float`, `double`,
+  `std::uint16_t` for raw half floats with a `// f16` note). `int`, `long`, pointers
+  and `bool` change size by platform; the file describes bytes, not a platform.
+- **Packed, padding explicit.** Wrap structs in `#pragma pack(push, 1)` / `pop`; any
+  gap is a named member (`std::uint8_t pad[3]; // 0x05 alignment`), never implicit.
+- **Every member gets its offset comment** in hex: `// 0x04`, then a note only if it
+  says something the name doesn't (meaning, units, valid range, which enum a raw
+  integer holds, a decode formula for quantized values like `// 0x10 angle * 360/65536`).
+- **Opening line states the size** (`// 0x0C bytes`, or `+ payload` when a variable
+  tail follows). Below the struct: `static_assert(sizeof)` and one
+  `static_assert(offsetof)` per member after the first. That duplication is the point:
+  the comment is for reading, the assert keeps the comment honest.
+- **Byte order:** the file header states the default. A field that differs says so
+  right after its offset: `// 0x08 LE`. Members are plain integers; the reader swaps.
+- **Variable-length and conditional data** stays standard C++: the struct holds only the
+  fixed prefix, and what follows is written as `// then:` comment lines in wire order,
+  in the same type-name-count shape a real member would have:
+  ```cpp
+      // then: std::uint8_t name[name_len]          (UTF-8)
+      // then: Entry entries[count]
+      // then, if flags & Encrypted: std::uint32_t crc
+      // then, since v22: std::uint64_t file_size
+      // then: varint count, then Entry entries[count]
+  ```
+  Flexible array members (`payload[]`) and zero-length arrays are compiler extensions,
+  not C++; don't use them.
+- **Bit-packed fields:** don't use C bitfields (their bit order is up to the compiler).
+  Keep the storage integer and document the bits, with masks if code needs them:
+  ```cpp
+      std::uint16_t kind_and_len;   // 0x02 bits 15-12 kind (EntryKind), bits 11-0 length
+  ```
+- **Keyed containers** (dictionaries, property bags): a struct per known key set,
+  or an enum of keys with each value's type in the comment.
+- **Names are unique per namespace.** Prefix generic names when a file has several
+  (`ChunkHeader`, `RecordHeader`, not two `Header`s).
+
+## Provenance and status
+
+Put where a type came from on the line above it, one of:
+
+- `// src/net/photon.cpp:251` — the repo's parser (preferred when it exists).
+- `// rev PhotonClient!ReadHeader+0x31` or `// rev sub_1400128A0` — from disassembly.
+- `// captures/login.bin` — from samples only, no code yet.
+- `// https://…` — third-party notes.
+
+Per-field status goes in the field's comment:
+
+- nothing = confirmed by a capture or tested code;
+- `[uncertain] <why>` — e.g. `[uncertain] only ever 0 in captures`;
+- `TODO <what is missing>` — e.g. `TODO meaning; nonzero only on login`;
+- `since <version>` / `until <version>` for version-dependent members.
+
+Words like "probably" or "seems" without `[uncertain]` and a reason are not allowed;
+the reader can't tell a guess from a fact otherwise.
+
+## Example bytes (optional, real only)
+
+When real bytes exist, end the file with one decoded example as a comment, citing where
+the bytes came from. Redact secrets and identifiers. Never make bytes up; a fabricated
+example is worse than none.
+
+```cpp
+// Example: captures/login.bin @ 0x40, SendReliable
+//   00  01           command_type  Ack
+//   01  FF           channel_id    255
+//   02  01           flags         Reliable
+//   03  00           reserved
+//   04  00 00 00 1C  length        28
+//   08  00 00 00 05  reliable_seq  5
+//   0C  …16 bytes    payload
+```
 
 ## Workflow
 
-1. List every enum and struct the code (or your notes) knows for the format —
-   that list is the page's table of contents.
-2. Write each one as above, cross-checking values against code and a vector.
-   Code vs. doc conflict: code wins unless a newer capture says otherwise;
-   record it in Open questions either way.
-3. Build the worked example from real bytes, decoded with the project's parser
-   where possible.
-4. Update the index README.
-5. From the repo root: `python <skill dir>/scripts/check_format_docs.py <docs dir>`
-   (needs `clang++`). Fix until it reports 0 problems; report that line.
+1. List every enum and struct the code (or your notes) knows for the format; that list
+   is the file's contents. Grep the parser for constants so no enum value is missed.
+2. Write each one as above, cross-checking values against code and a sample.
+   Code and samples disagree: samples win if newer, otherwise code; either way note it
+   on the field with `[uncertain]`.
+3. Add the example from real bytes, decoded with the project's parser where possible.
+4. Compile every header you touched on its own:
+   ```
+   clang++ -std=c++20 -fsyntax-only -Wall -x c++ docs/formats/photon.hpp
+   g++     -std=c++20 -fsyntax-only -Wall -x c++ docs/formats/photon.hpp
+   cl /std:c++20 /Zs /TP /W4 docs\formats\photon.hpp
+   ```
+   Use whichever compiler is installed. A "#pragma once in main file" warning is
+   expected when a header is compiled on its own. Fix until it compiles with no errors, and
+   report the command and its exit status.
 
 ## Red flags — stop and fix
 
-- A field described only in prose, or a struct member with no offset comment
-  before any `VAR`.
-- An enum value used in code that is missing from the page (grep the constants).
-- "Probably", "seems to" without `[uncertain]` and a reason.
-- A worked example built from made-up bytes.
-- The same type defined on two pages (reference it by name instead).
+- A field described only in prose, or a member with no offset comment.
+- A struct with no `static_assert(sizeof)`, or members without offset asserts.
+- An enum value the code uses that the header doesn't list.
+- A guess without `[uncertain]` and a reason.
+- An example built from made-up bytes.
+- The same type defined in two headers (include the lower layer instead).
+- Non-standard C++: flexible arrays, zero-length arrays, C bitfields, platform-sized types.
