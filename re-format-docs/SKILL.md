@@ -1,24 +1,29 @@
 ---
 name: re-format-docs
-description: Use whenever reverse engineering produces knowledge about a binary file format, wire/network protocol, packet, struct, enum, opcode table, flag set, or memory layout — decompiling, reading hex dumps or captures, writing a parser — and that knowledge must be written down. Writes it as a plain, compilable C++ header of complete structs and enum classes: fixed-size layouts packed with offset comments and static_asserts, variable-length data as std::vector/std::string/std::optional members, with encoding, provenance and status notes beside the fields. Also use when auditing or cleaning up existing RE notes or struct headers.
+description: Use when writing down or changing reverse-engineered knowledge of a binary file format, wire/network protocol, packet, struct, enum, opcode table, flag set, or memory layout (decompiling, reading hex dumps or captures, writing a parser), or when asked to document, audit or clean up RE notes or struct headers. Writes it as a plain, compilable C++ header of complete structs and enum classes: fixed-size layouts packed with offset comments and static_asserts, variable-length data as std::vector/std::string/std::optional members, with encoding, provenance and status notes beside the fields.
 ---
 
 # Reverse-engineered formats as plain C++ headers
 
-RE findings rot when they live in chat, commit messages or scattered notes. Everything
-you learn about a layout goes into a **plain C++ header**, in the same change that
-teaches the code about it: one `.hpp` per format or protocol layer, standard C++ only,
-comments beside the fields where they add something. If code parses a field that no
-header documents, the work is not done.
+RE findings rot when they live in chat, commit messages or scattered notes. When you
+learn or change something about a layout, it goes into a **plain C++ header** in the
+same change that teaches the code about it: one `.hpp` per format or protocol layer,
+standard C++ only, comments beside the fields where they add something. If code parses
+a field that no header documents, that change isn't done. (A one-off question about a
+format can be answered directly; offer to record the answer.)
 
-Every struct is **complete**: it has a real member for everything in the record, in
-wire order, so it reads as the whole format and code can use it as the parsed model.
-Nothing is left as prose or comments standing in for members.
+Every struct is **complete**: a real member for everything in the record, so it reads
+as the whole format and code can use it as the parsed model. Nothing is left as prose
+or comments standing in for members.
 
-C++ is the notation because most readers already speak it and a compiler verifies it.
 The style follows well-known RE headers: per-member offset comments (pdbex, Vergilius),
-provenance tags such as `rev` and `since` (phnt), and offset asserts for every member of
-a fixed layout (Fuchsia's on-disk format headers).
+provenance tags such as `rev` and `since` (phnt), and offset asserts for every member
+of a fixed layout (Fuchsia's on-disk format headers). The compiler verifies it.
+
+**Special cases** are in `references/cases.md` (next to this file). Read the matching
+section before writing any of these: in-memory layouts (pointers, vtables, 32/64-bit),
+unions, layouts that change between versions, opcode-based protocols, checksums /
+compression / encryption, padding between records, varints.
 
 ## Where it goes
 
@@ -27,26 +32,33 @@ a fixed layout (Fuchsia's on-disk format headers).
   Project conventions override this skill.
 - Otherwise `docs/formats/<format>.hpp`, one file per format or layer. Lower layers
   are `#include`d by higher ones rather than redefined.
+- **Large formats:** one header per subsystem plus an index header that includes them
+  in order. Documenting incrementally is fine: cover what you touched, completely,
+  and list what's known to be missing in the file header as `TODO`.
+- **Existing headers that project code `#include`s:** keep the names and types the
+  code uses, compile the project after your change, and list the conversions you'd
+  suggest (raw int to enum, renames) in your reply instead of making them silently.
 - Investigation logs and dated captures stay elsewhere (e.g. `docs/notes/`).
 
 ## Ground truth order
 
 1. A recorded capture, sample file, or test vector.
 2. The tested implementation in the repo.
-3. Decompiled / disassembled target code (cite function + address/RVA).
+3. Decompiled / disassembled target code (cite module + RVA).
 4. Public third-party notes (cite the URL).
 
-Never invent a value. If you don't know it, write `TODO` and say what's missing.
+Never invent a value or a region. If you don't know it, write `TODO` and say what's
+missing. When sources disagree, it's usually a version difference or a bug: record
+both values on the field with `[uncertain]` and say which source says which.
 
 ## File layout
 
 ```cpp
 // <Format name>: one or two lines on what it is and where it sits.
 // Out of scope: <what isn't here> (see <other file>).
-// Byte order: little-endian unless a field says BE. Strings: UTF-8, not NUL-terminated.
-// Sources: src/savefile.py, samples/slot2.gsav, glimmer.exe 1.7 (rev).
+// Byte order: little-endian; BE fields are marked. Strings: UTF-8, not NUL-terminated.
+// Sources: src/savefile.py, samples/slot2.gsav, glimmer.exe 1.7 (sha256 3f9a1c...).
 #pragma once
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -63,10 +75,13 @@ namespace gsav {              // one namespace per format: no name clashes
 // Example ...                // optional, real bytes only (see below)
 ```
 
+Sources name the binary's version (and a hash prefix) whenever disassembly was used,
+because function names and addresses only mean something for one build.
+
 ## Enums
 
 ```cpp
-// src/savefile.py:6, rev glimmer.exe sub_4012A0 (switch on kind)
+// src/savefile.py:6, rev glimmer.exe+0x12A0 (switch on kind)
 enum class ItemKind : std::uint8_t {
     Weapon = 1,
     Armor  = 2,
@@ -82,8 +97,11 @@ enum class SaveFlags : std::uint8_t {
 };
 ```
 
-- Always `enum class Name : <fixed-width type>`. Flag sets get mask values (`0x04`)
-  and the words "Bit mask" in the comment above.
+- Always `enum class Name : <fixed-width type>`.
+- **Value enums** are used as the member's type (`ItemKind kind;`).
+- **Bit masks** get mask values, the words "Bit mask" above, and the member that holds
+  them stays a raw integer naming the enum in its comment (`std::uint8_t flags; // SaveFlags`),
+  because combined bits aren't valid enum values.
 - Values that changed between versions: current enum first, older ones in
   `<Name>V1`, `<Name>V2`… with a `// until <version>` note.
 
@@ -93,8 +111,8 @@ There are two kinds, and which one a struct is depends only on its contents.
 
 ### Fixed-size structs: exact byte layout
 
-Every member has a fixed size, so the struct *is* the bytes: it can be read straight
-from the file and imported into IDA, Ghidra, ImHex or 010 Editor. Pack it and pin it.
+Every member has a fixed size, so the struct holds the record's bytes exactly as they
+are in the file, and you can `memcpy` a record into it.
 
 ```cpp
 #pragma pack(push, 1)
@@ -112,23 +130,33 @@ static_assert(offsetof(Item, item_id)  == 0x02);
 #pragma pack(pop)
 ```
 
-- Wrap in `#pragma pack(push, 1)` / `pop`; any gap is a named member
-  (`std::uint8_t pad[3]; // 0x05 alignment`), never implicit.
+- Wrap in `#pragma pack(push, 1)` / `pop`. Every byte is a member: no implicit padding.
 - Every member gets its hex offset comment, the opening line states the size, and
   below the struct go `static_assert(sizeof)` plus one `static_assert(offsetof)` per
   member after the first. The comment is for reading; the assert keeps it honest.
-- Fixed arrays are fine here (`std::uint8_t hash[20];`, `char magic[4];`).
+- Fixed arrays are C arrays (`char magic[4];`, `std::uint8_t hash[20];`), the form
+  C-based tools understand.
+- **Big-endian fields hold raw file bytes.** On a little-endian machine a `BE` member
+  must be byte-swapped after reading (`std::byteswap`, C++23, or by hand). Mark every
+  BE member `BE` in its comment, even when the whole file is big-endian, so nobody
+  uses the raw value by mistake.
+- **Read with `memcpy`, not casts, and never take a pointer or reference to a packed
+  member**: misaligned access faults on some CPUs (ARM firmware, older MIPS).
+- **Naming unknown bytes:** `unk_<hexoffset>` (`unk_1C`) when the purpose is unknown,
+  `reserved` only when evidence says it's unused (always zero and ignored by code),
+  `pad_<hexoffset>` only for alignment.
 
 ### Structs with variable-length data: complete model in wire order
 
-When a record has a length-prefixed string, a counted list, an optional or
+When a record has a length-prefixed string, a counted list, or an optional or
 version-dependent field, it can't be a byte overlay, but it still gets every member.
-Use standard containers and put the encoding in the comment:
+Use standard containers; members hold **decoded** values (byte order already applied);
+the comment says how each is stored:
 
 ```cpp
 // src/savefile.py:19
-struct Save {                                // variable size; parse in member order
-    std::array<char, 4>          magic;          // 0x00 "GSAV"
+struct Save {                                    // variable size; parse in member order
+    char                         magic[4];       // 0x00 "GSAV"
     std::uint16_t                version;        // 0x04 3 = glimmer 1.5+
     std::uint8_t                 flags;          // 0x06 SaveFlags
     std::uint8_t                 slot;           // 0x07
@@ -140,42 +168,56 @@ struct Save {                                // variable size; parse in member o
     std::string                  name;           // 0x16 u8 byte length, then UTF-8 bytes
     std::vector<Item>            items;          // u16 count, then count x Item
     std::optional<std::uint64_t> saved_at;       // only if version >= 3; unix seconds
-    std::optional<std::uint32_t> checksum;       // only if flags & HasChecksum; CRC-32 of all preceding bytes
+    std::optional<std::uint32_t> checksum;       // only if flags & HasChecksum; CRC-32 (zlib) of all preceding bytes
 };
 ```
 
-- **Members in wire order**, one per field, so reading the struct top to bottom is
-  reading the file. Not packed, no `static_assert`s: the containers have their own size.
+- **Members in the order they're read.** Not packed, no `static_assert`s: the
+  containers have their own size.
 - **Offsets** on every member up to and including the first variable one; after that
-  the position depends on the data, so the comment starts with the encoding instead.
+  the position depends on the data, so the comment starts with the encoding.
+- **Data reached through an offset** isn't "next" in the file. Say where it is:
+  `at header.table_off`, `at entry.data_off relative to section start`,
+  `RVA, see Section`. List such members in a logical order and don't describe
+  what lies between regions unless the code or samples show it; unknown gaps are a
+  `TODO` in the comment, never an invented member.
 - **Encoding in the comment**, in this vocabulary so it's unambiguous:
-  - `u8 byte length, then UTF-8 bytes` / `NUL-terminated` / `UTF-16LE, u16 char count`
-  - `u16 count, then count x Item` / `varint count, then …` / `until end of record`
-  - `only if <condition>` for `std::optional`, `since <version>` when it's a version
-  - `BE` / `LE` when a field differs from the file's default byte order
+  - lengths and counts: `u8 byte length, then UTF-8 bytes`, `u16 count, then count x Item`,
+    `varint count (LEB128), then …`, `until end of record`, `until offset X`
+  - fixed text: `fixed 32 bytes, NUL-padded` / `space-padded`; encodings `ASCII`,
+    `UTF-8`, `Shift-JIS`, `UTF-16LE` (use `std::u16string` for UTF-16)
+  - presence: `only if <condition>` for `std::optional`, `since <version>` when it's a version
+  - byte order: `BE` / `LE` when a field differs from the file's default
+  - alignment: `then pad to 4-byte boundary (relative to record start)`
 - **Fold counts and lengths into the container** when they sit directly before it
   (`name` above has no separate `name_len`). Keep them as members when they're stored
-  somewhere else (`std::uint32_t entry_count; // 0x10 count for entries below`), and
+  somewhere else (`std::uint32_t entry_count; // 0x10 count for entries`), and
   have the container's comment name that member: `count = entry_count`.
-- **Type choice:** `std::string` for text, `std::vector<std::uint8_t>` for opaque
-  bytes, `std::vector<T>` for lists of a fixed struct, `std::optional<T>` for
-  conditional fields, `std::array<T, N>` for fixed arrays, `std::variant<A, B>` when a
-  tag selects between layouts (name the tag in the comment).
+- **Type choice:** `std::string` / `std::u16string` for text, `std::vector<std::uint8_t>`
+  for opaque bytes, `std::vector<T>` for lists, `std::optional<T>` for conditional
+  fields, `std::variant<A, B>` when a tag selects between layouts (name the tag:
+  `tag = kind: 0 File, 1 Dir`). A struct that contains itself uses `std::vector<Self>`;
+  `std::optional<Self>` and `std::variant<…, Self>` don't compile.
 - **Factor fixed runs into fixed structs** only when the format itself treats them as a
   unit (a reused header, a list element). Don't split a record just to get asserts.
 
 ### Rules for both kinds
 
-- **Fixed-width scalars only** (`std::uint8_t` … `std::int64_t`, `float`, `double`,
-  `std::uint16_t` for raw half floats with a `// f16` note). `int`, `long`, pointers
-  and `bool` change size by platform.
-- **Byte order:** the file header states the default; a field that differs says so.
-  Scalars are the decoded values.
-- **Comments say what the name doesn't:** meaning, units, valid range, which enum a raw
-  integer holds, a decode formula for quantized values (`angle * 360/65536`).
+- **Fixed-width types only:** `std::uint8_t` … `std::int64_t`, `float`, `double`,
+  `char` for bytes of text, `char16_t` for UTF-16 units, `std::uint16_t` for raw half
+  floats (`// f16`). These change size by platform or compiler, so never use them:
+  `int`, `long` (4 bytes on Windows, 8 on Linux), `size_t`, `wchar_t` (2 vs 4), `bool`,
+  pointers (see cases.md for memory layouts), and the Windows/IDA types `BOOL`, `DWORD`,
+  `WORD`, `BYTE`, `_BYTE`, `_DWORD`, `__int16`, `__int64`. Translate them:
+  `BOOL` → `std::uint32_t // BOOL`, `DWORD` → `std::uint32_t`, `WCHAR` → `char16_t`.
+- **Bits are numbered LSB = bit 0** of the decoded integer: `bits 15-12` is
+  `(v >> 12) & 0xF`. Give the shift and mask when it could be misread.
 - **Bit-packed fields:** no C bitfields (their bit order is up to the compiler). Keep
   the storage integer and document the bits: `// 0x02 bits 15-12 kind, bits 11-0 length`.
-- **No flexible array members or zero-length arrays**; they aren't standard C++.
+- **Comments say what the name doesn't:** meaning, units, valid range, which enum a raw
+  integer holds, a decode formula for quantized values (`angle * 360/65536`).
+- **Standard C++ only:** no flexible array members, zero-length arrays, anonymous
+  structs, or C bitfields. The compile check below rejects them.
 - **Names are unique per namespace.** Prefix generic names when a file has several
   (`ChunkHeader`, `RecordHeader`, not two `Header`s).
 
@@ -184,7 +226,8 @@ struct Save {                                // variable size; parse in member o
 Put where a type came from on the line above it, one of:
 
 - `// src/savefile.py:19`: the repo's parser (preferred when it exists).
-- `// rev glimmer.exe!LoadSave+0x31` or `// rev sub_4012A0`: from disassembly.
+- `// rev glimmer.exe+0x12A0` (module + RVA; add the IDA/Ghidra name if useful:
+  `rev glimmer.exe+0x12A0 LoadSave`): from disassembly of the build named in Sources.
 - `// samples/slot2.gsav`: from samples only, no code yet.
 - `// https://…`: third-party notes.
 
@@ -195,51 +238,65 @@ Per-field status goes in the field's comment:
 - `TODO <what is missing>`, e.g. `TODO meaning; nonzero only on login`;
 - `since <version>` / `until <version>` for version-dependent members.
 
-Words like "probably" or "seems" without `[uncertain]` and a reason are not allowed;
-the reader can't tell a guess from a fact otherwise.
+Words like "probably" or "seems" without `[uncertain]` and a reason are not allowed,
+and neither is an unmarked inference (a size, region or meaning that no source states).
+The reader can't tell a guess from a fact otherwise.
+
+## Tools
+
+The headers are C++, which IDA reads with its Clang-based parser (IDAClang). Ghidra's
+C parser, 010 Editor templates and ImHex patterns don't accept `namespace`,
+`enum class` or `<cstdint>`; for those, the fixed-size structs translate by hand
+almost line for line (they use only C arrays and fixed-width integers). Don't claim
+a header imports into a tool you haven't tried.
 
 ## Example bytes (optional, real only)
 
 When real bytes exist, end the file with one decoded example as a comment, citing where
 the bytes came from. Redact secrets and identifiers. Never make bytes up; a fabricated
-example is worse than none.
+example is worse than none. You may shorten a long run inside one field (`57 72 … 6E`)
+or skip repeated list elements after the first two (`… 14 more Item`), never a field
+boundary or anything interesting.
 
 ```cpp
 // Example: samples/slot2.gsav (whole file, 0x31 bytes)
 //   00  47 53 41 56              magic         "GSAV"
 //   04  03 00                    version       3
-//   ...
+//   06  09                       flags         Hardcore | HasChecksum
 //   16  04 57 72 65 6E           name          "Wren"
-//   1B  02 00 01 01 02 01 ...    items         2: Weapon x1 id 258, Potion x5 id 769
+//   1B  02 00 01 01 02 01 …      items         2: Weapon x1 id 258, Potion x5 id 769
 //   2D  2D 4F 88 6A              checksum      0x6A884F2D
 ```
 
 ## Workflow
 
-1. List every enum and struct the code (or your notes) knows for the format; that list
-   is the file's contents. Grep the parser for constants so no enum value is missed.
-2. Write each one as above, cross-checking values against code and a sample. Code and
-   samples disagree: samples win if newer, otherwise code; either way note it on the
-   field with `[uncertain]`.
+1. List every enum and struct the code (or your notes) knows for the part you're
+   documenting; that list is the file's contents. Grep the parser for constants so no
+   enum value is missed.
+2. Write each one as above, cross-checking values against code and a sample.
 3. Add the example from real bytes, decoded with the project's parser where possible.
-4. Compile every header you touched on its own:
+4. Compile every header you touched, through a one-line include so the check is
+   strict (any warning fails):
    ```
-   clang++ -std=c++20 -fsyntax-only -Wall -x c++ docs/formats/gsav.hpp
-   g++     -std=c++20 -fsyntax-only -Wall -x c++ docs/formats/gsav.hpp
-   cl /std:c++20 /Zs /TP /W4 docs\formats\gsav.hpp
+   printf '#include "gsav.hpp"\n' | clang++ -std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic -Werror -I docs/formats -x c++ -
+   printf '#include "gsav.hpp"\n' | g++     -std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic -Werror -I docs/formats -x c++ -
+   cl -nologo -std:c++20 -Zs -W4 -WX -TP -I docs/formats docs/formats/gsav.hpp
    ```
-   Use whichever compiler is installed. A "#pragma once in main file" warning is
-   expected when a header is compiled on its own. Fix until it compiles with no errors,
-   and report the command and its exit status.
+   Use whichever compiler is installed (`cl` flags are written with `-` so Git Bash
+   doesn't rewrite them as paths). If project code includes the header, build the
+   project too. Report the command and its exit status.
 
 ## Red flags — stop and fix
 
 - A field described only in a comment instead of being a member.
 - A fixed-size struct without `static_assert(sizeof)` and per-member offset asserts.
-- A variable member whose comment doesn't say how it's encoded (length type, count,
-  condition).
+- A variable member whose comment doesn't say how it's stored (length type, count,
+  condition, or where an offset points).
+- A member or region no source describes, without `TODO` or `[uncertain]`.
+- A BE member without `BE` in its comment.
 - An enum value the code uses that the header doesn't list.
 - A guess without `[uncertain]` and a reason.
 - An example built from made-up bytes.
 - The same type defined in two headers (include the lower layer instead).
-- Non-standard C++: flexible arrays, zero-length arrays, C bitfields, platform-sized types.
+- Platform-sized or Windows types, flexible or zero-length arrays, anonymous structs,
+  C bitfields.
