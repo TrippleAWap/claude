@@ -6,6 +6,7 @@ Personal [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills
 |---|---|
 | [mockup-sheet](mockup-sheet/SKILL.md) | Builds HTML mockups of a UI in several variants, screenshots them with headless Chrome/Edge, and lays them out on one labelled contact-sheet PNG. Needs Node 22+ and Chrome, Edge or Chromium. |
 | [re-format-docs](re-format-docs/SKILL.md) | Writes reverse-engineered binary formats, protocols and memory layouts as plain C++ headers of complete structs: fixed layouts packed with offset comments and `static_assert`s, variable data as `std::vector`/`std::string`/`std::optional` members with the encoding in comments. Special cases (pointers/vtables, unions, versioned layouts, opcode protocols, checksums) in `references/cases.md`. |
+| [research](research/SKILL.md) | Finds the best way and the standard practice for a technical task: compares options on speed, memory, deps and safety with labelled numbers, runs benchmarks, brainstorms untested approaches, uses unbiased subagents. Chat answer, plus a saved report for big questions. |
 
 ## Install
 
