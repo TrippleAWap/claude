@@ -122,14 +122,14 @@ depends on the tag (then it's a variable record: use `std::variant` instead).
 - **Fields added at the end** in a later version: `std::optional<T>` with `since <version>`
   (variable model), as in SKILL.md.
 - **Fields reordered, resized or removed**: one struct per layout, `HeaderV1`,
-  `HeaderV2`…, each commented `until`/`since`, plus a note saying how a reader tells
+  `HeaderV2`…, each commented `through`/`since`, plus a note saying how a reader tells
   them apart. In a variable model, select with `std::variant` and name the selector:
 
 ```cpp
 #pragma pack(push, 1)
 
 // src/archive.cpp:40
-struct HeaderV1 {                          // 0x08 bytes, until v3
+struct HeaderV1 {                          // 0x08 bytes, through v3
     std::uint16_t size;                    // 0x00 0x08 for this layout
     std::uint16_t version;                 // 0x02 1-3
     std::uint32_t entry_count;             // 0x04
