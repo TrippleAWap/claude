@@ -426,12 +426,160 @@ const TYPES = {
   sources:[['glimmer.exe+0x3204','NetClient::SendLogin'],['captures/ws_*.bin','23 sessions']], refs:[['Opcode.Login','Opcode']], history:[['2026-11-20','Page created']]},
 };
 
+const SITE={name:'glimmer',version:'1.7.2',tag:'formats',sub:'reverse-engineered formats · 1.7.2',compile:'clang 22 · g++ 15',
+ lead:'Save files, the login API, the realtime protocol and client state, documented from the parser in <code>src/</code>, captures in <code>captures/</code> and disassembly of <code>glimmer.exe</code> 1.7.2. Every page is generated from the C++ headers in <code>docs/formats/</code>.'};
+
+// HTTP endpoints, WebSocket channels and state machines. One entry per page; add more of any kind.
+// JSON field types: string bool u32 i32 u64 f64, a shape name, or any of those + '[]'.
 const PAGES = {
- session:{kind:'http', group:'http', title:'POST /v2/session', file:'net.hpp', line:12},
- kestrel:{kind:'ws', group:'rt', title:'kestrel channel', file:'net.hpp', line:40},
- ConnState:{kind:'sm', group:'sm', title:'ConnState', file:'net.hpp', line:68},
+ session:{kind:'http', group:'http', title:'POST /v2/session', file:'net.hpp', line:12,
+  method:'POST', host:'api.glimmer.example', path:'/v2/session', op:'login', rev:'glimmer.exe+0x2A10 Http::Login', seen:'12 captures',
+  lead:'Exchanges a user name and password hash for a session token and the realtime server URL. Called once at the login screen; the token is then used by the <a href="#/kestrel">kestrel channel</a> and <a href="#/profile">GET /v2/players</a>.',
+  headers:[{n:'User-Agent',v:'GlimmerClient/1.7.2 (Windows)',d:"Version from the exe's resources"},{n:'X-Client-Build',v:'1702',from:'build',d:'Server answers 426 below <code>min_build</code>'}],
+  params:[],
+  body:{name:'LoginRequest',ex:{user:'wren',password_hash:'<sha256 of the password, lowercase hex>',build:1702,device_id:'5b1e0c9a-7f2d-4c61-9a0e-3d8c2b7f4e10'},fields:[
+   {n:'user',t:'string',c:'3-24 chars',e:'12 captures'},
+   {n:'password_hash',t:'string',c:'hex SHA-256 of the password, lowercase',d:'Lowercase hex SHA-256 of the password, no salt',e:'+0x2A64'},
+   {n:'build',t:'u32',c:'same as X-Client-Build',d:'Same value as <code>X-Client-Build</code>',e:'12 captures'},
+   {n:'device_id',t:'string',opt:true,st:'unc',c:'[uncertain] absent in 3 of 12 captures',d:'UUID. Missing in 3 of 12 captures; when it\'s sent is unknown',e:'9 captures'}]},
+  shapes:{
+   LoginOk:[{n:'token',t:'string',c:'64 hex chars',d:'64 hex characters. Sent hashed in kestrel <a href="#/LoginBody">LoginBody</a>'},{n:'expires_in',t:'u32',c:'seconds, 3600 seen',d:'Seconds; 3600 in every capture'},{n:'ws_url',t:'string',c:'kestrel endpoint',d:'Realtime endpoint, see <a href="#/kestrel">kestrel channel</a>'},{n:'region',t:'string',c:'"eu-1", "na-2"',d:'<code>"eu-1"</code>, <code>"na-2"</code> seen'}],
+   LoginError:[{n:'error',t:'string',c:'bad_credentials, outdated_client, rate_limited',d:'<code>"bad_credentials"</code> (401), <code>"outdated_client"</code> (426), <code>"rate_limited"</code> (429)'},{n:'min_build',t:'u32',opt:true,c:'only with outdated_client',d:'Lowest accepted build; only with <code>outdated_client</code>'}]},
+  resp:[
+   {code:200,text:'OK',shape:'LoginOk',ex:{token:'9f2c…e41a',expires_in:3600,ws_url:'wss://rt.glimmer.example/kestrel',region:'eu-1'},seen:'11 captures'},
+   {code:401,text:'Unauthorized',shape:'LoginError',name:'bad_credentials',ex:{error:'bad_credentials'},seen:'1 capture'},
+   {code:426,text:'Upgrade Required',shape:'LoginError',name:'outdated_client',ex:{error:'outdated_client',min_build:1702},seen:'from the binary only',unc:true},
+   {code:429,text:'Too Many Requests',shape:'LoginError',name:'rate_limited',ex:{error:'rate_limited'},seen:'1 capture; Retry-After: 60',unc:true}],
+  exchange:{file:'captures/login_03.har',entry:'entry 14 of 61',at:'2026-11-30 19:04:11.402',ms:212,
+   req:'POST /v2/session HTTP/1.1\nHost: api.glimmer.example\nUser-Agent: GlimmerClient/1.7.2 (Windows)\nX-Client-Build: 1702\nContent-Type: application/json\nContent-Length: 151\n\n{"user":"wren",\n "password_hash":"‹redacted 64 hex›",\n "build":1702,\n "device_id":"5b1e0c9a-7f2d-4c61-9a0e-3d8c2b7f4e10"}',
+   resp:'HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: 168\nX-Request-Id: 01JDZ3K8V7Q2M\nCache-Control: no-store\n\n{"token":"‹redacted 64 hex›",\n "expires_in":3600,\n "ws_url":"wss://rt.glimmer.example/kestrel",\n "region":"eu-1"}'},
+  notes:[['device_id','Missing in 3 of 12 captures, all from the same machine. Possibly only sent after the first launch.']],
+  sources:[['glimmer.exe+0x2A10','Http::Login (1.7.2)'],['captures/login_*.har','12 logins from 2 machines']],
+  refs:[['LoginBody.token_hash','LoginBody'],['kestrel channel','kestrel']],
+  history:[['2026-11-30','Exchange view from login_03.har'],['2026-11-18','Page created']]},
+
+ profile:{kind:'http', group:'http', title:'GET /v2/players/{player_id}', file:'net.hpp', line:34,
+  method:'GET', host:'api.glimmer.example', path:'/v2/players/{player_id}', op:'getPlayer', rev:'glimmer.exe+0x2C40 Http::GetPlayer', seen:'31 captures',
+  lead:'Fetches another player\'s public profile, for the inspect window. Needs the token from <a href="#/session">POST /v2/session</a>.',
+  headers:[{n:'User-Agent',v:'GlimmerClient/1.7.2 (Windows)'},{n:'Authorization',v:'Bearer <token>',arg:'token',pre:'Bearer ',d:'<code>token</code> from <a href="#/session/responses/200">LoginOk</a>'}],
+  params:[{n:'player_id',t:'u32',ex:88213,d:'From LoginResult or a chat message',e:'31 captures'}],
+  body:null,
+  shapes:{
+   PlayerProfile:[{n:'player_id',t:'u32',c:'same as the path'},{n:'name',t:'string',c:'3-24 chars'},{n:'level',t:'u32',c:'1-60 seen',st:'unc',d:'1–60 seen; the cap is unconfirmed'},{n:'zone',t:'u32',opt:true,c:'absent while offline',d:'Current zone; absent while the player is offline'},{n:'last_seen',t:'u64',c:'unix seconds'}],
+   ProfileError:[{n:'error',t:'string',c:'unauthorized (401), not_found (404)',d:'<code>"unauthorized"</code> (401), <code>"not_found"</code> (404)'}]},
+  resp:[
+   {code:200,text:'OK',shape:'PlayerProfile',ex:{player_id:88213,name:'wren',level:14,zone:12,last_seen:1767225600},seen:'29 captures'},
+   {code:401,text:'Unauthorized',shape:'ProfileError',name:'unauthorized',ex:{error:'unauthorized'},seen:'1 capture, expired token'},
+   {code:404,text:'Not Found',shape:'ProfileError',name:'not_found',ex:{error:'not_found'},seen:'1 capture'}],
+  exchange:{file:'captures/inspect_02.har',entry:'entry 3 of 9',at:'2026-12-05 21:12:40.018',ms:64,
+   req:'GET /v2/players/88213 HTTP/1.1\nHost: api.glimmer.example\nUser-Agent: GlimmerClient/1.7.2 (Windows)\nAuthorization: Bearer ‹redacted 64 hex›',
+   resp:'HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: 86\n\n{"player_id":88213,"name":"wren","level":14,\n "zone":12,"last_seen":1767225600}'},
+  notes:[['level','Never above 60 in 31 captures, but the client clamps the display at 99 (+0x2C88).']],
+  sources:[['glimmer.exe+0x2C40','Http::GetPlayer (1.7.2)'],['captures/inspect_*.har','31 requests']],
+  refs:[['LoginOk.token','session']],
+  history:[['2026-12-05','Page created from inspect_02.har']]},
+
+ kestrel:{kind:'ws', group:'rt', title:'kestrel channel', file:'net.hpp', line:40,
+  url:'wss://<LoginOk.ws_url>', host:'rt.glimmer.example', path:'/kestrel', proto:'kestrel.v3', header:'PacketHeader', sm:'ConnState',
+  framing:'binary frames only; every frame is PacketHeader + body, one packet per frame', opEnum:'Opcode', opBase:'u16', opBE:true, keepalive:'Ping 15 s · drop 45 s',
+  lead:'The realtime connection used after login. Every WebSocket frame carries exactly one packet: an 8-byte <a href="#/PacketHeader">PacketHeader</a> followed by a body chosen by the opcode.',
+  msgs:[
+   {op:0x0101,n:'Login',dir:'c',body:'LoginBody',when:'Once, after open',valid:'Connecting'},
+   {op:0x0102,n:'LoginResult',dir:'s',body:'LoginResult',when:'Reply to Login',valid:'Authenticating'},
+   {op:0x0110,n:'Ping',dir:'c',body:'empty',when:'Every 15 s',valid:'any',c:'every 15 s, empty body'},
+   {op:0x0111,n:'Pong',dir:'s',body:'empty',when:'Reply to Ping',valid:'any',c:'empty body'},
+   {op:0x0201,n:'EnterZone',dir:'c',body:'EnterZoneBody',when:'On zone change',valid:'Lobby, InZone'},
+   {op:0x0202,n:'ZoneSnapshot',dir:'s',body:'ZoneSnapshot · zlib',when:'Reply to EnterZone',valid:'EnteringZone',c:'zlib-compressed body'},
+   {op:0x0203,n:'EntityUpdate',dir:'s',body:'EntityUpdate',when:'~10 per second',valid:'InZone',c:'about 10 per second'},
+   {op:0x0301,n:'Chat',dir:'c',body:'ChatBody',when:'User sends',valid:'Lobby, InZone'},
+   {op:0x0302,n:'ChatBroadcast',dir:'s',body:'ChatBroadcast',when:'Any time',valid:'Lobby, InZone'},
+   {op:0x0401,n:'MoveInput',dir:'c',body:'MoveInput',when:'20 per second',valid:'InZone',c:'20 per second'},
+   {op:0x0F00,n:'Kick',dir:'s',body:'KickBody',when:'Then socket closes',valid:'any',c:'then the server closes the socket'},
+   {op:0x0F01,n:'Unknown0F01',dir:'s',body:'4 bytes',when:'Seen twice',valid:'Lobby',todo:true,c:'TODO meaning; seen twice, 4-byte body, both in Lobby'}],
+  capture:{file:'captures/ws_07.bin',total:212,by:'tools/kdump.py',hdr:8,frames:[
+   {t:'0.305',dir:'c',op:0x0101,len:50,sum:'user "wren", build 1702',link:'LoginBody',
+    hex:'32 00 01 01 07 00 00 00 07 04 77 72 65 6E 3E 1A C2 9D 41 07 B8 55 0F 63 92 D4 6B 18 E0 77 A3 5C 2F 81 C6 09 54 BD 3A E2 68 F1 0B 97 4D 26 A6 06 00 00',
+    dec:[['0x00','length','50'],['0x02','opcode','0x0101 Login (BE)'],['0x04','seq','7'],['0x08','proto','7'],['0x09','user','"wren"'],['0x0E','token_hash','3E1AC29D…4D26'],['0x2E','client_build','1702']]},
+   {t:'0.388',dir:'s',op:0x0102,len:16,sum:'status 0 (ok), player_id 88213',hex:'10 00 01 02 03 00 00 00 00 00 00 00 95 58 01 00',dec:[['0x00','length','16'],['0x02','opcode','0x0102 LoginResult (BE)'],['0x04','seq','3'],['0x08','status','0 ok'],['0x0C','player_id','88213']]},
+   {t:'1.920',dir:'c',op:0x0201,len:14,sum:'zone 12, spawn 0',hex:'0E 00 02 01 08 00 00 00 0C 00 00 00 00 00',dec:[['0x00','length','14'],['0x02','opcode','0x0201 EnterZone (BE)'],['0x04','seq','8'],['0x08','zone','12'],['0x0C','spawn','0']]},
+   {t:'2.105',dir:'s',op:0x0202,len:18852,sum:'zlib → 61 204 bytes, 143 entities'},
+   {t:'2.207',dir:'s',op:0x0203,len:96,sum:'6 entities'},
+   {t:'2.311',dir:'s',op:0x0203,len:84,sum:'5 entities'},
+   {t:'2.402',dir:'c',op:0x0401,len:20,sum:'dx 0.0, dy 1.0, run'},
+   {t:'15.300',dir:'c',op:0x0110,len:8,sum:''},
+   {t:'15.361',dir:'s',op:0x0111,len:8,sum:''}]},
+  seq:{actors:[['c','Client','glimmer.exe'],['a','api','HTTPS'],['r','rt','WebSocket']],steps:[
+   ['c','a','POST /v2/session','0.000','',{link:'session'}],['a','c','200 { token, ws_url }','0.212',''],['c','r','GET /kestrel   Upgrade: websocket','0.240',''],['r','c','101 Switching Protocols','0.301','Connecting'],
+   ['c','r','0x0101 Login','0.305','Authenticating',{link:'LoginBody'}],['r','c','0x0102 LoginResult  ok','0.388','Lobby'],['c','r','0x0201 EnterZone  zone=12','1.920','EnteringZone'],['r','c','0x0202 ZoneSnapshot  18.4 KB','2.105','InZone'],
+   ['r','c','0x0203 EntityUpdate  × 131','2.2 – 15.2','',{rep:true}],['c','r','0x0110 Ping','15.300',''],['r','c','0x0111 Pong','15.361','']]},
+  notes:[['0x0F01','Arrived twice, both times in Lobby about 40 s after login, 4-byte body 00 00 00 05. No handler found in OnPacket; possibly a server-side notice the client ignores.']],
+  sources:[['captures/ws_*.bin','23 sessions, 2 machines'],['glimmer.exe+0x31C0','NetClient::OnPacket']],
+  refs:[['LoginOk.ws_url','session'],['ConnState','ConnState']],
+  history:[['2026-12-02','0x0F01 added as unknown'],['2026-11-20','Page created']]},
+
+ telemetry:{kind:'ws', group:'rt', title:'telemetry channel', file:'telemetry.hpp', line:8,
+  url:'wss://rt.glimmer.example/telemetry', host:'rt.glimmer.example', path:'/telemetry', proto:'glimmer-telemetry.v1', header:null, sm:null,
+  framing:'binary frames only; byte 0 is the opcode, the rest of the frame is the body', opEnum:'TelemetryOp', opBase:'u8', keepalive:'none',
+  lead:'A second, fire-and-forget socket for performance counters. Opened after login, never closed by the client. No header: the first byte of each frame is the opcode.',
+  msgs:[
+   {op:0x01,n:'Hello',dir:'c',body:'u32 client build',when:'Once, after open',valid:'any'},
+   {op:0x02,n:'FrameStats',dir:'c',body:'12 bytes, see note',when:'Every 60 s',valid:'any',c:'every 60 s'},
+   {op:0x7F,n:'Ack',dir:'s',body:'empty',when:'Reply to Hello',valid:'any',c:'empty body'}],
+  capture:{file:'captures/tel_02.bin',total:31,by:'tools/kdump.py',hdr:1,frames:[
+   {t:'0.120',dir:'c',op:0x01,len:5,sum:'build 1702',hex:'01 A6 06 00 00',dec:[['0x00','opcode','0x01 Hello'],['0x01','build','1702']]},
+   {t:'0.161',dir:'s',op:0x7F,len:1,sum:'',hex:'7F',dec:[['0x00','opcode','0x7F Ack']]},
+   {t:'60.120',dir:'c',op:0x02,len:13,sum:'avg 16.6 ms, max 41 ms, 3600 frames, 2 dropped',hex:'02 A6 00 29 00 10 0E 00 00 02 00 00 00',dec:[['0x00','opcode','0x02 FrameStats'],['0x01','avg_ms_x10','166 (16.6 ms)'],['0x03','max_ms','41'],['0x05','frames','3600'],['0x09','dropped','2']]}]},
+  seq:{actors:[['c','Client','glimmer.exe'],['r','rt','WebSocket']],steps:[
+   ['c','r','GET /telemetry   Upgrade: websocket','0.080',''],['r','c','101 Switching Protocols','0.118',''],['c','r','0x01 Hello  build=1702','0.120',''],['r','c','0x7F Ack','0.161',''],['c','r','0x02 FrameStats  × 30','60 – 1800','',{rep:true}]]},
+  notes:[['FrameStats','Body is u16 avg_ms_x10, u16 max_ms, u32 frames, u32 dropped (all LE), from 30 frames in tel_02.bin. Not yet a type page.']],
+  sources:[['captures/tel_*.bin','4 sessions'],['glimmer.exe+0x4410','Telemetry::Flush']],
+  refs:[['kestrel channel','kestrel']],
+  history:[['2026-12-10','Page created']]},
+
+ ConnState:{kind:'sm', group:'sm', title:'ConnState', file:'net.hpp', line:68,
+  enumName:'ConnState', base:'u8', evEnum:'ConnEvent', initial:'Disconnected', owner:'+0x31C0 OnPacket', holder:'NetClient::state_',
+  rev:'glimmer.exe+0x31C0 NetClient::OnPacket (switch on state_)', ignored:'default case at +0x31C0',
+  lead:'The client\'s connection state, kept in <code>NetClient::state_</code>. Incoming packets are dispatched by a switch on this state; pairs not handled fall through to a default case that drops the packet.',
+  states:[{n:'Disconnected'},{n:'Connecting',c:'WebSocket opening'},{n:'Authenticating',c:'Login sent, waiting for LoginResult'},{n:'Lobby'},{n:'EnteringZone',c:'EnterZone sent, waiting for ZoneSnapshot'},{n:'InZone'}],
+  events:[{n:'SocketOpen',c:'local'},{n:'SocketClosed',c:'local'},{n:'PingTimeout',c:'local; no Pong for 45 s'},{n:'LoginSent'},{n:'LoginOk',c:'LoginResult.status == 0'},{n:'LoginFailed',c:'LoginResult.status != 0'},{n:'EnterZoneSent'},{n:'ZoneSnapshot'},{n:'Kick'}],
+  trs:[
+   {f:'Disconnected',e:'SocketOpen',t:'Connecting',trig:'local',cond:'WebSocket opened',ev:'+0x31C0'},
+   {f:'Connecting',e:'LoginSent',t:'Authenticating',trig:'C 0x0101',ev:'ws_*.bin'},
+   {f:'Authenticating',e:'LoginOk',t:'Lobby',trig:'S 0x0102',cond:'status == 0',ev:'ws_*.bin'},
+   {f:'Authenticating',e:'LoginFailed',t:'Disconnected',trig:'S 0x0102',cond:'status != 0',ev:'ws_*.bin'},
+   {f:'Lobby',e:'EnterZoneSent',t:'EnteringZone',trig:'C 0x0201',ev:'ws_*.bin'},
+   {f:'EnteringZone',e:'ZoneSnapshot',t:'InZone',trig:'S 0x0202',ev:'ws_*.bin'},
+   {f:'InZone',e:'EnterZoneSent',t:'EnteringZone',trig:'C 0x0201',cond:'teleport or zone change',ev:'ws_*.bin'},
+   {f:'Lobby',e:'Kick',t:'Disconnected',trig:'S 0x0F00',ev:'ws_*.bin'},
+   {f:'InZone',e:'Kick',t:'Disconnected',trig:'S 0x0F00',ev:'ws_*.bin'},
+   {f:'InZone',e:'PingTimeout',t:'Disconnected',trig:'local',cond:'no Pong for 45 s',ev:'+0x31C0'},
+   {f:'InZone',e:'SocketClosed',t:'Disconnected',trig:'local',ev:'+0x31C0'}],
+  unknown:[{s:'Lobby',e:'0x0F01',trig:'S 0x0F01',d:'No state change seen in 2 captures; no handler found',ev:'ws_11, ws_19'}],
+  notes:[['Lobby + 0x0F01','Arrived twice in Lobby with no visible effect. The OnPacket switch has no case for it, so it may be dropped; a capture with a debugger breakpoint on the default case would settle it.']],
+  sources:[['glimmer.exe+0x31C0','NetClient::OnPacket, switch on state_'],['captures/ws_*.bin','23 sessions']],
+  refs:[['kestrel channel (Valid in)','kestrel'],['Sequence view','kestrel/sequence']],
+  history:[['2026-12-02','0x0F01 noted as unknown'],['2026-11-22','Page created; C++ table with reachability asserts']]},
+
+ ZoneLoad:{kind:'sm', group:'sm', title:'ZoneLoad', file:'zone.hpp', line:20,
+  enumName:'ZoneLoad', base:'u8', evEnum:'ZoneLoadEvent', initial:'Idle', owner:'+0x5A80 ZoneLoader::Tick', holder:'ZoneLoader::state_',
+  rev:'glimmer.exe+0x5A80 ZoneLoader::Tick (switch on state_)', ignored:'early return at +0x5A9C',
+  lead:'Loading a zone after <code>EnterZone</code>: waits for the snapshot, inflates it on a worker thread, then hands it to the renderer. Kept in <code>ZoneLoader::state_</code>.',
+  states:[{n:'Idle'},{n:'Requested',c:'EnterZone sent'},{n:'Inflating',c:'zlib on the worker thread'},{n:'Ready',c:'renderer owns the zone'}],
+  events:[{n:'EnterZoneSent'},{n:'SnapshotReceived'},{n:'InflateOk'},{n:'InflateFailed',c:'zlib error, logged as "bad snapshot"'},{n:'Timeout',c:'10 s without a snapshot'},{n:'ZoneLeft'}],
+  trs:[
+   {f:'Idle',e:'EnterZoneSent',t:'Requested',trig:'C 0x0201',ev:'+0x5A80'},
+   {f:'Requested',e:'SnapshotReceived',t:'Inflating',trig:'S 0x0202',ev:'+0x5A80'},
+   {f:'Requested',e:'Timeout',t:'Idle',trig:'local',cond:'10 s',ev:'+0x5B10'},
+   {f:'Inflating',e:'InflateOk',t:'Ready',trig:'local',ev:'+0x5B40'},
+   {f:'Inflating',e:'InflateFailed',t:'Idle',trig:'local',cond:'zlib error',ev:'+0x5B58'},
+   {f:'Ready',e:'ZoneLeft',t:'Idle',trig:'C 0x0201',cond:'next EnterZone',ev:'+0x5A80'}],
+  unknown:[],
+  notes:[],
+  sources:[['glimmer.exe+0x5A80','ZoneLoader::Tick'],['glimmer.exe+0x5B10','timeout check, 10000 ms constant']],
+  refs:[['ConnState.EnteringZone','ConnState']],
+  history:[['2026-12-12','Page created']]},
 };
-const GROUPS=[['save','Save file',['Save','Item','ItemKind','SaveFlags']],['http','HTTP API',['session']],['rt','Realtime',['kestrel','PacketHeader','Opcode','LoginBody']],['sm','State machines',['ConnState']]];
+const GROUPS=[['save','Save file',['Save','Item','ItemKind','SaveFlags']],['http','HTTP API',['session','profile']],['rt','Realtime',['kestrel','telemetry','PacketHeader','Opcode','LoginBody']],['sm','State machines',['ConnState','ZoneLoad']]];
 const NAV=[['Overview',''],['Save file','Save'],['HTTP API','session'],['Realtime','kestrel'],['State machines','ConnState']];
 
 /* ===================== helpers ===================== */
@@ -630,50 +778,12 @@ function genJs(name,ty){
   L.push(`    ${f.n}: ${e},`)}
  L.push('  };','}');return L.join('\n');
 }
-/* WebSocket: the opcode table, per language, from the C++ source so the comments match */
-function wsOps(){return WS_CPP.split('\n').map(l=>l.match(/^\s+(\w+)\s*=\s*(0x[0-9A-F]+),\s*\/\/\s*(.*)$/)).filter(Boolean).map(m=>({n:m[1],v:m[2],c:m[3]}))}
-function genWs(lang){
- const O=wsOps();const w=Math.max(...O.map(o=>o.n.length))+1;
- const head=['// wss://<LoginOk.ws_url>, subprotocol "kestrel.v3", binary frames only.','// Every frame is PacketHeader + body; one packet per frame. C = client -> server, S = server -> client.'];
- if(lang==='cs')return [...head,'public enum Opcode : ushort','{',...O.map(o=>`    ${pad(o.n,w)}= ${o.v},  // ${o.c}`),'}'].join('\n');
- if(lang==='rust')return [...head,'#[repr(u16)]','#[derive(Clone, Copy, Debug, PartialEq, Eq)]','pub enum Opcode {',...O.map(o=>`    ${pad(o.n,w)}= ${o.v},  // ${o.c}`),'}'].join('\n');
- if(lang==='go')return [...head,'type Opcode uint16','','const (',...O.map(o=>`\t${pad('Opcode'+o.n,w+6)}Opcode = ${o.v} // ${o.c}`),')'].join('\n');
- if(lang==='js')return [...head,'export const Opcode = Object.freeze({',...O.map(o=>`  ${pad(o.n+':',w+1)} ${o.v},  // ${o.c}`),'});'].join('\n');
-}
-/* state machine: states and comments from the C++ source, transitions from TRS */
-const SMEV=['SocketOpen','SocketClosed','PingTimeout','LoginSent','LoginOk','LoginFailed','EnterZoneSent','ZoneSnapshot','Kick'];
-function smStates(){const b=SM_CPP.slice(SM_CPP.indexOf('enum class ConnState'),SM_CPP.indexOf('};'));return b.split('\n').map(l=>l.match(/^\s+(\w+)\s*=\s*(\d+),\s*(?:\/\/\s*(.*))?$/)).filter(Boolean).map(m=>({n:m[1],v:m[2],c:m[3]||''}))}
-function genSm(lang){
- const S=smStates();const sw=Math.max(...S.map(s=>s.n.length))+1;const tw=Math.max(...STS.map(s=>s.length));const ew=Math.max(...SMEV.map(e=>e.length));
- const cm=s=>s.c?`  // ${s.c}`:'';const tc=t=>t[4]?`  // ${t[4]}`:'';
- const head='// rev glimmer.exe+0x31C0 NetClient::OnPacket (switch on state_)';
- const todo='// TODO: Lobby + Opcode 0x0F01 (no state change seen in 2 captures).';
- if(lang==='cs')return [head,'public enum ConnState : byte','{',...S.map(s=>`    ${pad(s.n,sw)}= ${s.v},${cm(s)}`),'}','','public enum ConnEvent : byte','{',`    ${SMEV.join(', ')},`,'}','',
-  'public readonly record struct Transition(ConnState From, ConnEvent On, ConnState To);','','public static class ConnStateMachine','{','    // Observed transitions. Pairs not listed are ignored (default case at +0x31C0).','    public static readonly Transition[] Transitions =','    [',
-  ...TRS.map(t=>`        new(${pad('ConnState.'+t[0]+',',tw+11)}${pad('ConnEvent.'+t[1]+',',ew+11)}ConnState.${t[2]}),${tc(t)}`),'    ];','',
-  '    public static ConnState? Next(ConnState from, ConnEvent on)','    {','        foreach (var t in Transitions)','            if (t.From == from && t.On == on) return t.To;','        return null;  // ignored','    }','}',todo].join('\n');
- if(lang==='rust')return [head,'#[repr(u8)]','#[derive(Clone, Copy, Debug, PartialEq, Eq)]','pub enum ConnState {',...S.map(s=>`    ${pad(s.n,sw)}= ${s.v},${cm(s)}`),'}','','#[derive(Clone, Copy, Debug, PartialEq, Eq)]','pub enum ConnEvent {',`    ${SMEV.join(', ')},`,'}','',
-  'pub struct Transition { pub from: ConnState, pub on: ConnEvent, pub to: ConnState }','','// Observed transitions. Pairs not listed are ignored (default case at +0x31C0).',`pub const TRANSITIONS: [Transition; ${TRS.length}] = [`,
-  ...TRS.map(t=>`    Transition { from: ${pad('ConnState::'+t[0]+',',tw+12)}on: ${pad('ConnEvent::'+t[1]+',',ew+12)}to: ConnState::${t[2]} },${tc(t)}`),'];','',
-  'pub fn next(from: ConnState, on: ConnEvent) -> Option<ConnState> {','    TRANSITIONS.iter().find(|t| t.from == from && t.on == on).map(|t| t.to)','}','',
-  '// Compile-time check: every state is reachable.','const fn reachable(s: ConnState) -> bool {','    let mut i = 0;','    while i < TRANSITIONS.len() {','        if TRANSITIONS[i].to as u8 == s as u8 { return true; }','        i += 1;','    }','    s as u8 == ConnState::Disconnected as u8','}',
-  `const _: () = assert!(${S.map(s=>`reachable(ConnState::${s.n})`).join(' && ')});`,todo].join('\n');
- if(lang==='go')return [head,'type ConnState uint8','','const (',...alignRuns(S.map(s=>[`\t${pad(s.n,sw)}ConnState = ${s.v}`,s.c])),')','','type ConnEvent uint8','','const (',`\t${SMEV[0]} ConnEvent = iota`,...SMEV.slice(1).map(e=>`\t${e}`),')','',
-  'type Transition struct {','\tFrom ConnState','\tOn   ConnEvent','\tTo   ConnState','}','','// Observed transitions. Pairs not listed are ignored (default case at +0x31C0).','var Transitions = [...]Transition{',
-  ...alignRuns(TRS.map(t=>[`\t{${t[0]}, ${t[1]}, ${t[2]}},`,t[4]])),'}','',
-  'func Next(from ConnState, on ConnEvent) (ConnState, bool) {','\tfor _, t := range Transitions {','\t\tif t.From == from && t.On == on {','\t\t\treturn t.To, true','\t\t}','\t}','\treturn from, false // ignored','}','',todo].join('\n');
- if(lang==='js')return [head,'export const ConnState = Object.freeze({',...S.map(s=>`  ${pad(s.n+':',sw+1)} ${s.v},${cm(s)}`),'});','','export const ConnEvent = Object.freeze({',...SMEV.map((e,i)=>`  ${e}: ${i},`),'});','',
-  '// Observed transitions as [from, on, to]. Pairs not listed are ignored (default case at +0x31C0).','export const TRANSITIONS = Object.freeze([',
-  ...TRS.map(t=>`  [${pad('ConnState.'+t[0]+',',tw+11)} ${pad('ConnEvent.'+t[1]+',',ew+11)} ConnState.${t[2]}],${tc(t)}`),']);','',
-  '/** @returns {number|undefined} the next state, or undefined if the event is ignored */','export function next(from, on) {','  const t = TRANSITIONS.find(([f, e]) => f === from && e === on);','  return t ? t[2] : undefined;','}',todo].join('\n');
-}
-
 /* ===================== highlighter ===================== */
 const KW=new Set('struct typedef enum class public sealed fixed unsafe new const pub if return include import bitfield padding static_assert sizeof offsetof assert repeat true false using namespace inline constexpr for record static async await var let package func type return defer err nil else export function typeof default null object'.split(' '));
 const TYW=new Set('char uint8_t uint16_t uint32_t uint64_t int16_t std string vector optional variant array uint64 ushort ubyte uint short byte ulong List u8 u16 u32 u64 s16 i16 String Vec Option be bool uint32 int Task HttpClient CancellationToken LoginRequest LoginOk LoginError context Context http Client Promise number'.split(' '));
 const ATW=new Set('StructLayout LayoutKind Sequential Pack Flags repr derive Clone Copy Debug PartialEq Eq format comment LittleEndian BigEndian pragma endian little magic'.split(' '));
 function hl(src,lang){
- const typeNames=new Set([...Object.keys(TYPES),...Object.keys(TYPES).map(s=>s.toUpperCase()),...Object.keys(TYPES).map(s=>s+'Fixed'),'LoginRequest','LoginOk','LoginError','LoginResponse','Transition','ConnState','ConnEvent']);
+ const typeNames=new Set([...Object.keys(TYPES),...Object.keys(TYPES).map(s=>s.toUpperCase()),...Object.keys(TYPES).map(s=>s+'Fixed'),...Object.values(PAGES).flatMap(p=>p.kind==='http'?shapeNames(p):p.kind==='ws'?[p.opEnum]:[p.enumName,p.evEnum,p.enumName+'Transition'])]);
  let inC=false;
  return src.split('\n').map(line=>{
   if(lang==='yaml'){
@@ -805,553 +915,439 @@ function typePage(name,view,sub){
   body:panel(tabs,view,name,right,body,note)+tail(ty,name),toc});
 }
 
-/* ===================== HTTP page ===================== */
-const HTTP_CPP=`// POST https://api.glimmer.example/v2/session
-// Content-Type: application/json; headers: User-Agent "GlimmerClient/<ver> (Windows)",
-// X-Client-Build: <build>. rev glimmer.exe+0x2A10 Http::Login
-struct LoginRequest {                          // JSON body
-    std::string   user;                        // "user": 3-24 chars
-    std::string   password_hash;               // "password_hash": hex SHA-256, lowercase
-    std::uint32_t build;                       // "build": e.g. 1702
-    std::optional<std::string> device_id;      // "device_id": UUID; [uncertain] absent in 3 of 12
-};
+/* ===================== shared helpers for HTTP / WS / SM pages ===================== */
+const camel=s=>{const p=pascal(s);return p[0].toLowerCase()+p.slice(1)};
+const snakeUp=s=>snake(s).toUpperCase();
+const statusMk=o=>o.st==='unc'?'<span class="mk u">?</span>':o.st==='todo'||o.todo?'<span class="mk t">!</span>':'';
+const yq=s=>JSON.stringify(String(s));            // YAML-safe double-quoted scalar
+const pageTitle=k=>TYPES[k]?k:PAGES[k].title;
+const groupHref=g=>'#/'+GROUPS.find(x=>x[0]===g)[2][0];
 
-// 200 OK
-struct LoginOk {
-    std::string   token;                       // "token": 64 hex chars; sent in kestrel Login
-    std::uint32_t expires_in;                  // "expires_in": seconds, always 3600 seen
-    std::string   ws_url;                      // "ws_url": wss://rt.glimmer.example/kestrel
-    std::string   region;                      // "region": "eu-1", "na-2"
-};
-
-// 401, 426, 429: {"error": <code>, ...}
-struct LoginError {
-    std::string error;                         // "bad_credentials", "outdated_client", "rate_limited"
-    std::optional<std::uint32_t> min_build;    // "min_build": only with outdated_client
-};
-
-using LoginResponse = std::variant<LoginOk, LoginError>;   // 200 -> LoginOk, else LoginError`;
-const HTTP_OAS=`openapi: 3.1.0
-info:
-  title: glimmer login API (reverse-engineered)
-  version: "1.7.2"
-servers:
-  - url: https://api.glimmer.example
-paths:
-  /v2/session:
-    post:
-      operationId: login
-      parameters:
-        - name: X-Client-Build
-          in: header
-          required: true
-          schema: { type: integer }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [user, password_hash, build]
-              properties:
-                user: { type: string, minLength: 3, maxLength: 24 }
-                password_hash: { type: string, pattern: "^[0-9a-f]{64}$" }
-                build: { type: integer }
-                device_id: { type: string, format: uuid }   # uncertain: absent in 3 of 12
-      responses:
-        "200":
-          description: Logged in
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/LoginOk" }
-        "401": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }`;
-const HTTP_CURL=`curl -X POST https://api.glimmer.example/v2/session \\
-  -H 'Content-Type: application/json' \\
-  -H 'User-Agent: GlimmerClient/1.7.2 (Windows)' \\
-  -H 'X-Client-Build: 1702' \\
-  -d '{
-    "user": "wren",
-    "password_hash": "<sha256 of the password, lowercase hex>",
-    "build": 1702,
-    "device_id": "5b1e0c9a-7f2d-4c61-9a0e-3d8c2b7f4e10"
-  }'`;
-const HTTP_RS=`// POST https://api.glimmer.example/v2/session   rev glimmer.exe+0x2A10 Http::Login
-// serde + reqwest ("json" feature); field names are the JSON keys.
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Serialize)]
-pub struct LoginRequest {
-    pub user: String,              // 3-24 chars
-    pub password_hash: String,     // hex SHA-256, lowercase
-    pub build: u32,                // same as X-Client-Build
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device_id: Option<String>, // [uncertain] absent in 3 of 12
+/* ===================== HTTP: model -> code ===================== */
+const JT={string:{cpp:'std::string',cs:'string',rust:'String',go:'string',js:'string',oas:'string'},
+ bool:{cpp:'bool',cs:'bool',rust:'bool',go:'bool',js:'boolean',oas:'boolean'},
+ u32:{cpp:'std::uint32_t',cs:'uint',rust:'u32',go:'uint32',js:'number',oas:'integer',fmt:'int64'},
+ i32:{cpp:'std::int32_t',cs:'int',rust:'i32',go:'int32',js:'number',oas:'integer',fmt:'int32'},
+ u64:{cpp:'std::uint64_t',cs:'ulong',rust:'u64',go:'uint64',js:'number',oas:'integer',fmt:'int64'},
+ f64:{cpp:'double',cs:'double',rust:'f64',go:'float64',js:'number',oas:'number'}};
+function jt(t,lang){
+ if(t.endsWith('[]')){const i=jt(t.slice(0,-2),lang);return {cpp:`std::vector<${i}>`,cs:`List<${i}>`,rust:`Vec<${i}>`,go:`[]${i}`,js:`${i}[]`}[lang]}
+ return JT[t]?JT[t][lang]:t;
 }
+const isNum=t=>['u32','i32','u64','f64'].includes(t);
+const okResp=p=>p.resp.find(r=>r.code>=200&&r.code<300);
+const errShape=p=>{const r=p.resp.find(r=>r.code>=400);return r?r.shape:null};
+const shapeNames=p=>[...new Set([...(p.body?[p.body.name]:[]),...Object.keys(p.shapes)])];
+const url=p=>`https://${p.host}${p.path}`;
+const codesOf=(p,shape)=>p.resp.filter(r=>r.shape===shape).map(r=>r.code);
+const fieldsOf=(p,name)=>p.body&&p.body.name===name?p.body.fields:p.shapes[name];
+const hdrNote=p=>p.headers.map(h=>`${h.n}: ${h.from?`<${h.from}>`:h.arg?`${h.pre||''}<${h.arg}>`:`"${h.v}"`}`).join('; ');
 
-// 200 OK
-#[derive(Debug, Deserialize)]
-pub struct LoginOk {
-    pub token: String,   // 64 hex chars
-    pub expires_in: u32, // seconds, 3600 seen
-    pub ws_url: String,  // kestrel endpoint
-    pub region: String,  // "eu-1", "na-2"
+function genHttp(p,lang){
+ const ok=okResp(p),err=errShape(p),names=shapeNames(p),isReq=n=>p.body&&p.body.name===n;
+ const head=`${p.method} ${url(p)}`,fn=pascal(snake(p.op));
+ const args=[...p.params.map(x=>({n:x.n,t:x.t})),...p.headers.filter(h=>h.arg).map(h=>({n:h.arg,t:'string'}))];
+ const shapeHead=n=>isReq(n)?'// JSON request body':`// ${codesOf(p,n).join(', ')}`;
+ if(lang==='cpp'){
+  const L=[`// ${head}`,`// Headers: ${hdrNote(p)}.`];
+  if(p.params.length)L.push(`// Path: ${p.params.map(x=>`{${x.n}} ${x.t}`).join(', ')}.`);
+  L.push(`// rev ${p.rev}`);
+  for(const n of names){const F=fieldsOf(p,n);const ty=f=>f.opt?`std::optional<${jt(f.t,'cpp')}>`:jt(f.t,'cpp');const w=Math.max(...F.map(f=>ty(f).length))+1;
+   L.push('',shapeHead(n),`struct ${n} {`);
+   const rows=F.map(f=>[`    ${pad(ty(f),w)}${f.n};`,`"${f.n}": ${f.c||''}`.trimEnd()]);
+   const cw=Math.max(...rows.map(r=>r[0].length))+1;rows.forEach(r=>L.push(`${pad(r[0],cw)}// ${r[1]}`));L.push('};')}
+  const outs=[...new Set(p.resp.map(r=>r.shape))];
+  if(outs.length>1)L.push('',`using ${fn}Response = std::variant<${outs.join(', ')}>;  // by HTTP status: ${p.resp.map(r=>r.code+' -> '+r.shape).join(', ')}`);
+  return L.join('\n');
+ }
+ if(lang==='cs'){
+  const L=[`// ${head}   rev ${p.rev}`,'// System.Text.Json; property names are the JSON keys.','using System.Net.Http.Json;','using System.Text.Json.Serialization;','',`namespace ${p.ns||'Glimmer.Net'};`];
+  for(const n of names){const F=fieldsOf(p,n);const req=isReq(n);
+   const attrs=F.map(f=>`[property: JsonPropertyName("${f.n}")]`);const aw=Math.max(...attrs.map(a=>a.length))+1;
+   const rows=F.map((f,i)=>{const tail=F.slice(i).every(g=>g.opt);const ty=jt(f.t,'cs')+(f.opt?'?':'');
+    const dflt=f.opt&&req&&tail?' = null':'';const end=i===F.length-1?');':',';
+    const ign=f.opt&&req?'[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ':'';
+    return [`    ${pad(attrs[i],aw)}${ign}${ty} ${pascal(f.n)}${dflt}${end}`,f.c||'']});
+   const cw=Math.max(...rows.map(r=>r[0].length))+1;
+   L.push('',shapeHead(n),`public sealed record ${n}(`,...rows.map(r=>r[1]?`${pad(r[0],cw)}// ${r[1]}`:r[0]))}
+  const ret=err?`(${ok.shape}? Ok, ${err}? Error)`:`${ok.shape}?`;
+  const ps=['HttpClient http',...args.map(a=>`${jt(a.t,'cs')} ${camel(a.n)}`),...(p.body?[`${p.body.name} body`]:[]),'CancellationToken ct = default'];
+  const u=p.params.length?`$"${url(p).replace(/\{(\w+)\}/g,(_,n)=>`{${camel(n)}}`)}"`:`"${url(p)}"`;
+  L.push('',`public static class ${fn}Api`,'{',`    public static async Task<${ret}> ${fn}Async(`,`        ${ps.join(', ')})`,'    {',
+   `        using var req = new HttpRequestMessage(HttpMethod.${pascal(p.method.toLowerCase())}, ${u})`+(p.body?'':';'));
+  if(p.body)L.push('        {','            Content = JsonContent.Create(body),','        };');
+  for(const h of p.headers){const v=h.from?`body.${pascal(h.from)}.ToString()`:h.arg?`"${h.pre||''}" + ${camel(h.arg)}`:`"${h.v}"`;L.push(`        req.Headers.TryAddWithoutValidation("${h.n}", ${v});`)}
+  L.push('','        using var res = await http.SendAsync(req, ct);');
+  if(err)L.push('        return res.IsSuccessStatusCode',`            ? (await res.Content.ReadFromJsonAsync<${ok.shape}>(ct), null)`,`            : (null, await res.Content.ReadFromJsonAsync<${err}>(ct));`);
+  else L.push('        res.EnsureSuccessStatusCode();',`        return await res.Content.ReadFromJsonAsync<${ok.shape}>(ct);`);
+  L.push('    }','}');return L.join('\n');
+ }
+ if(lang==='rust'){
+  const L=[`// ${head}   rev ${p.rev}`,'// serde + reqwest ("json" feature); field names are the JSON keys.',`use serde::{Deserialize${p.body?', Serialize':''}};`];
+  for(const n of names){const F=fieldsOf(p,n);const req=isReq(n);
+   L.push('',shapeHead(n),`#[derive(Debug, ${req?'Serialize':'Deserialize'})]`,`pub struct ${n} {`);
+   const rows=[];for(const f of F){if(f.opt)rows.push([req?'    #[serde(skip_serializing_if = "Option::is_none")]':'    #[serde(default)]','']);rows.push([`    pub ${f.n}: ${f.opt?`Option<${jt(f.t,'rust')}>`:jt(f.t,'rust')},`,f.c||''])}
+   const cw=Math.max(...rows.filter(r=>r[1]).map(r=>r[0].length))+1;rows.forEach(r=>L.push(r[1]?`${pad(r[0],cw)}// ${r[1]}`:r[0]));L.push('}')}
+  const ps=['http: &reqwest::Client',...args.map(a=>`${a.n}: ${a.t==='string'?'&str':jt(a.t,'rust')}`),...(p.body?[`body: &${p.body.name}`]:[])];
+  const u=p.params.length?`format!("${url(p).replace(/\{\w+\}/g,'{}')}", ${p.params.map(x=>x.n).join(', ')})`:`"${url(p)}"`;
+  L.push('',`pub async fn ${snake(p.op)}(`,...ps.map(x=>`    ${x},`),`) -> reqwest::Result<${err?`Result<${ok.shape}, ${err}>`:ok.shape}> {`,'    let res = http',`        .${p.method.toLowerCase()}(${u})`);
+  for(const h of p.headers){const v=h.from?`body.${h.from}.to_string()`:h.arg?`format!("${h.pre||''}{}", ${h.arg})`:`"${h.v}"`;L.push(`        .header("${h.n}", ${v})`)}
+  if(p.body)L.push('        .json(body)');
+  L.push('        .send()','        .await?;');
+  if(err)L.push('    Ok(if res.status().is_success() {','        Ok(res.json().await?)','    } else {','        Err(res.json().await?)','    })');
+  else L.push('    res.error_for_status()?.json().await');
+  L.push('}');return L.join('\n');
+ }
+ if(lang==='go'){
+  const needFmt=p.params.length>0||!err,needStrconv=p.headers.some(h=>h.from&&isNum(p.body.fields.find(f=>f.n===h.from).t));
+  const imps=[...(p.body?['bytes']:[]),'context','encoding/json',...(needFmt?['fmt']:[]),'net/http',...(needStrconv?['strconv']:[])];
+  const L=[`// ${head}   rev ${p.rev}`,`package ${p.goPkg||'glimmer'}`,'','import (',...imps.map(i=>`\t"${i}"`),')'];
+  for(const n of names){const F=fieldsOf(p,n);
+   const rows=F.map(f=>[pascal(f.n),(f.opt&&!f.t.endsWith('[]')?'*':'')+jt(f.t,'go'),`\`json:"${f.n}${f.opt?',omitempty':''}"\``,f.c||'']);
+   if(n===err)rows.push(['Status','int','`json:"-"`','HTTP status, set by the client']);
+   const nw=Math.max(...rows.map(r=>r[0].length))+1,tw=Math.max(...rows.map(r=>r[1].length))+1;
+   L.push('',shapeHead(n),`type ${n} struct {`,...alignRuns(rows.map(r=>[`\t${pad(r[0],nw)}${pad(r[1],tw)}${r[2]}`,r[3]])),'}')}
+  const ps=['ctx context.Context','c *http.Client',...args.map(a=>`${camel(a.n)} ${jt(a.t,'go')}`),...(p.body?[`body ${p.body.name}`]:[])];
+  const ret=err?`(*${ok.shape}, *${err}, error)`:`(*${ok.shape}, error)`;const fail=err?'nil, nil, err':'nil, err';
+  const u=p.params.length?`fmt.Sprintf("${url(p).replace(/\{(\w+)\}/g,(_,n)=>isNum(p.params.find(x=>x.n===n).t)?'%d':'%s')}", ${p.params.map(x=>camel(x.n)).join(', ')})`:`"${url(p)}"`;
+  L.push('',`// ${fn} calls ${p.method} ${p.path}.`,`func ${fn}(${ps.join(', ')}) ${ret} {`);
+  if(p.body)L.push('\tbuf, err := json.Marshal(body)','\tif err != nil {',`\t\treturn ${fail}`,'\t}');
+  L.push(`\treq, err := http.NewRequestWithContext(ctx, http.Method${pascal(p.method.toLowerCase())}, ${u}, ${p.body?'bytes.NewReader(buf)':'nil'})`,'\tif err != nil {',`\t\treturn ${fail}`,'\t}');
+  if(p.body)L.push('\treq.Header.Set("Content-Type", "application/json")');
+  for(const h of p.headers){let v;if(h.from){const f=p.body.fields.find(f=>f.n===h.from);v=isNum(f.t)?`strconv.FormatUint(uint64(body.${pascal(h.from)}), 10)`:`body.${pascal(h.from)}`}else if(h.arg)v=`"${h.pre||''}"+${camel(h.arg)}`;else v=`"${h.v}"`;L.push(`\treq.Header.Set("${h.n}", ${v})`)}
+  L.push('','\tres, err := c.Do(req)','\tif err != nil {',`\t\treturn ${fail}`,'\t}','\tdefer res.Body.Close()');
+  if(err)L.push('\tif res.StatusCode == http.StatusOK {',`\t\tvar ok ${ok.shape}`,'\t\treturn &ok, nil, json.NewDecoder(res.Body).Decode(&ok)','\t}',`\te := ${err}{Status: res.StatusCode}`,'\treturn nil, &e, json.NewDecoder(res.Body).Decode(&e)');
+  else L.push('\tif res.StatusCode != http.StatusOK {',`\t\treturn nil, fmt.Errorf("${p.method} ${p.path}: %s", res.Status)`,'\t}',`\tvar ok ${ok.shape}`,'\treturn &ok, json.NewDecoder(res.Body).Decode(&ok)');
+  L.push('}');return L.join('\n');
+ }
+ if(lang==='js'){
+  const L=[`// ${head}   rev ${p.rev}`];
+  for(const n of names){const F=fieldsOf(p,n);const tw=Math.max(...F.map(f=>jt(f.t,'js').length))+3,nw=Math.max(...F.map(f=>f.n.length))+3;
+   L.push('','/**',` * ${shapeHead(n).slice(3)}`,` * @typedef {object} ${n}`,...F.map(f=>` * @property ${pad('{'+jt(f.t,'js')+'}',tw)}${pad(f.opt?`[${f.n}]`:f.n,nw)}${f.c||''}`.trimEnd()),' */')}
+  const ps=[...args.map(a=>({n:camel(a.n),t:jt(a.t,'js')})),...(p.body?[{n:'body',t:p.body.name}]:[])];
+  const ret=err?`{ok: true, data: ${ok.shape}} | {ok: false, status: number, data: ${err}}`:ok.shape;
+  const u=p.params.length?'`'+url(p).replace(/\{(\w+)\}/g,(_,n)=>'${encodeURIComponent('+camel(n)+')}')+'`':`"${url(p)}"`;
+  L.push('','/**',...ps.map(a=>` * @param {${a.t}} ${a.n}`),` * @returns {Promise<${ret}>}`,' */',`export async function ${camel(snake(p.op))}(${ps.map(a=>a.n).join(', ')}) {`,`  const res = await fetch(${u}, {`,`    method: "${p.method}",`,'    headers: {');
+  if(p.body)L.push('      "Content-Type": "application/json",');
+  for(const h of p.headers){const v=h.from?`String(body.${h.from})`:h.arg?`"${h.pre||''}" + ${camel(h.arg)}`:`"${h.v}"`;L.push(`      "${h.n}": ${v},${h.n==='User-Agent'?' // browsers drop this; Node sends it':''}`)}
+  L.push('    },');if(p.body)L.push('    body: JSON.stringify(body),');L.push('  });');
+  if(err)L.push('  const data = await res.json();','  return res.ok ? { ok: true, data } : { ok: false, status: res.status, data };');
+  else L.push(`  if (!res.ok) throw new Error(\`${p.method} ${p.path}: \${res.status}\`);`,'  return res.json();');
+  L.push('}');return L.join('\n');
+ }
+ if(lang==='openapi'){
+  const sch=(t,ind)=>{if(t.endsWith('[]'))return [`${ind}type: array`,`${ind}items:`,...sch(t.slice(0,-2),ind+'  ')];if(JT[t])return [`${ind}type: ${JT[t].oas}`,...(JT[t].fmt?[`${ind}format: ${JT[t].fmt}`]:[])];return [`${ind}$ref: "#/components/schemas/${t}"`]};
+  const bearer=p.headers.find(h=>h.n==='Authorization'&&/^Bearer/.test(h.v));
+  const L=['openapi: 3.1.0','info:',`  title: ${yq(SITE.name+' '+p.title+' (reverse-engineered)')}`,`  version: ${yq(SITE.version||'1')}`,'servers:',`  - url: https://${p.host}`,'paths:',`  ${p.path}:`,`    ${p.method.toLowerCase()}:`,`      operationId: ${p.op}`,`      summary: ${yq(p.lead.replace(/<[^>]+>/g,'').split('. ')[0])}`];
+  if(bearer)L.push('      security:','        - bearer: []');
+  const hp=p.headers.filter(h=>h.from||(h.arg&&h!==bearer));
+  if(p.params.length||hp.length){L.push('      parameters:');
+   for(const x of p.params)L.push(`        - name: ${x.n}`,'          in: path','          required: true',...(x.d?[`          description: ${yq(x.d.replace(/<[^>]+>/g,''))}`]:[]),'          schema:',...sch(x.t,'            '));
+   for(const h of hp)L.push(`        - name: ${h.n}`,'          in: header','          required: true','          schema:',...sch(h.from?p.body.fields.find(f=>f.n===h.from).t:'string','            '))}
+  if(p.body)L.push('      requestBody:','        required: true','        content:','          application/json:','            schema:',`              $ref: "#/components/schemas/${p.body.name}"`);
+  L.push('      responses:');
+  for(const r of p.resp)L.push(`        "${r.code}":`,`          description: ${yq(r.text+(r.name?' ('+r.name+')':''))}`,'          content:','            application/json:','              schema:',`                $ref: "#/components/schemas/${r.shape}"`);
+  L.push('components:');
+  if(bearer)L.push('  securitySchemes:','    bearer:','      type: http','      scheme: bearer');
+  L.push('  schemas:');
+  for(const n of names){const F=fieldsOf(p,n);const rq=F.filter(f=>!f.opt).map(f=>f.n);
+   L.push(`    ${n}:`,'      type: object',...(rq.length?[`      required: [${rq.join(', ')}]`]:[]),'      properties:');
+   for(const f of F)L.push(`        ${f.n}:`,...sch(f.t,'          '),...(f.c?[`          description: ${yq(f.c)}`]:[]))}
+  return L.join('\n');
+ }
+ if(lang==='curl'){
+  const u=url(p).replace(/\{(\w+)\}/g,(_,n)=>p.params.find(x=>x.n===n).ex);
+  const L=[`curl -X ${p.method} ${u}`];
+  if(p.body)L.push(`  -H 'Content-Type: application/json'`);
+  for(const h of p.headers)L.push(`  -H '${h.n}: ${h.v}'`);
+  if(p.body)L.push(`  -d '${JSON.stringify(p.body.ex,null,2).replace(/\n/g,'\n  ')}'`);
+  return L.join(' \\\n');
+ }
 }
-
-// 401, 426, 429
-#[derive(Debug, Deserialize)]
-pub struct LoginError {
-    pub error: String,          // bad_credentials, outdated_client, rate_limited
-    #[serde(default)]
-    pub min_build: Option<u32>, // only with outdated_client
+function rawHl(t){
+ return t.split('\n').map((l,i)=>{let s=esc(l);
+  if(i===0)s=/^HTTP\//.test(l)?s.replace(/^(HTTP\/[\d.]+ )(\d+ .*)$/,'$1<span class="s">$2</span>'):s.replace(/^([A-Z]+)/,'<span class="h">$1</span>');
+  else if(/^[\w-]+:/.test(l))s=s.replace(/^([\w-]+:)/,'<span class="h">$1</span>');
+  return s.replace(/("?‹[^›]*›"?)/g,'<span class="r">$1</span>')}).join('\n');
 }
-
-pub async fn login(
-    http: &reqwest::Client,
-    body: &LoginRequest,
-) -> reqwest::Result<Result<LoginOk, LoginError>> {
-    let res = http
-        .post("https://api.glimmer.example/v2/session")
-        .header("User-Agent", "GlimmerClient/1.7.2 (Windows)")
-        .header("X-Client-Build", body.build.to_string())
-        .json(body)
-        .send()
-        .await?;
-    Ok(if res.status().is_success() {
-        Ok(res.json().await?)
-    } else {
-        Err(res.json().await?)
-    })
-}`;
-const HTTP_CS=`// POST https://api.glimmer.example/v2/session   rev glimmer.exe+0x2A10 Http::Login
-// System.Text.Json; property names are the JSON keys.
-using System.Net.Http.Json;
-using System.Text.Json.Serialization;
-
-namespace Glimmer.Net;
-
-public sealed record LoginRequest(
-    [property: JsonPropertyName("user")]          string User,          // 3-24 chars
-    [property: JsonPropertyName("password_hash")] string PasswordHash,  // hex SHA-256, lowercase
-    [property: JsonPropertyName("build")]         uint Build,           // same as X-Client-Build
-    [property: JsonPropertyName("device_id")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? DeviceId = null);                                           // [uncertain] absent in 3 of 12
-
-// 200 OK
-public sealed record LoginOk(
-    [property: JsonPropertyName("token")]      string Token,     // 64 hex chars
-    [property: JsonPropertyName("expires_in")] uint ExpiresIn,   // seconds, 3600 seen
-    [property: JsonPropertyName("ws_url")]     string WsUrl,     // kestrel endpoint
-    [property: JsonPropertyName("region")]     string Region);   // "eu-1", "na-2"
-
-// 401, 426, 429
-public sealed record LoginError(
-    [property: JsonPropertyName("error")]     string Error,      // bad_credentials, outdated_client, rate_limited
-    [property: JsonPropertyName("min_build")] uint? MinBuild);   // only with outdated_client
-
-public static class SessionApi
-{
-    public static async Task<(LoginOk? Ok, LoginError? Error)> LoginAsync(
-        HttpClient http, LoginRequest body, CancellationToken ct = default)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.glimmer.example/v2/session")
-        {
-            Content = JsonContent.Create(body),
-        };
-        req.Headers.UserAgent.ParseAdd("GlimmerClient/1.7.2 (Windows)");
-        req.Headers.Add("X-Client-Build", body.Build.ToString());
-
-        using var res = await http.SendAsync(req, ct);
-        return res.IsSuccessStatusCode
-            ? (await res.Content.ReadFromJsonAsync<LoginOk>(ct), null)
-            : (null, await res.Content.ReadFromJsonAsync<LoginError>(ct));
-    }
-}`;
-const HTTP_GO=`// POST https://api.glimmer.example/v2/session   rev glimmer.exe+0x2A10 Http::Login
-package glimmer
-
-import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"net/http"
-	"strconv"
-)
-
-type LoginRequest struct {
-	User         string  \`json:"user"\`                // 3-24 chars
-	PasswordHash string  \`json:"password_hash"\`       // hex SHA-256, lowercase
-	Build        uint32  \`json:"build"\`               // same as X-Client-Build
-	DeviceID     *string \`json:"device_id,omitempty"\` // [uncertain] absent in 3 of 12
-}
-
-// 200 OK
-type LoginOk struct {
-	Token     string \`json:"token"\`      // 64 hex chars
-	ExpiresIn uint32 \`json:"expires_in"\` // seconds, 3600 seen
-	WsURL     string \`json:"ws_url"\`     // kestrel endpoint
-	Region    string \`json:"region"\`     // "eu-1", "na-2"
-}
-
-// 401, 426, 429
-type LoginError struct {
-	Error    string  \`json:"error"\`               // bad_credentials, outdated_client, rate_limited
-	MinBuild *uint32 \`json:"min_build,omitempty"\` // only with outdated_client
-	Status   int     \`json:"-"\`
-}
-
-func Login(ctx context.Context, c *http.Client, body LoginRequest) (*LoginOk, *LoginError, error) {
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"https://api.glimmer.example/v2/session", bytes.NewReader(buf))
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "GlimmerClient/1.7.2 (Windows)")
-	req.Header.Set("X-Client-Build", strconv.FormatUint(uint64(body.Build), 10))
-
-	res, err := c.Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusOK {
-		var ok LoginOk
-		return &ok, nil, json.NewDecoder(res.Body).Decode(&ok)
-	}
-	e := LoginError{Status: res.StatusCode}
-	return nil, &e, json.NewDecoder(res.Body).Decode(&e)
-}`;
-const HTTP_JS=`// POST https://api.glimmer.example/v2/session   rev glimmer.exe+0x2A10 Http::Login
-
-/**
- * @typedef {object} LoginRequest
- * @property {string}  user            3-24 chars
- * @property {string}  password_hash   hex SHA-256, lowercase
- * @property {number}  build           u32, same as X-Client-Build
- * @property {string=} device_id       [uncertain] absent in 3 of 12
- */
-/**
- * 200 OK
- * @typedef {object} LoginOk
- * @property {string} token        64 hex chars
- * @property {number} expires_in   seconds, 3600 seen
- * @property {string} ws_url       kestrel endpoint
- * @property {string} region       "eu-1", "na-2"
- */
-/**
- * 401, 426, 429
- * @typedef {object} LoginError
- * @property {"bad_credentials"|"outdated_client"|"rate_limited"} error
- * @property {number=} min_build   only with outdated_client
- */
-
-/**
- * @param {LoginRequest} body
- * @returns {Promise<{ok: true, data: LoginOk} | {ok: false, status: number, data: LoginError}>}
- */
-export async function login(body) {
-  const res = await fetch("https://api.glimmer.example/v2/session", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "User-Agent": "GlimmerClient/1.7.2 (Windows)", // browsers drop this; Node sends it
-      "X-Client-Build": String(body.build),
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  return res.ok ? { ok: true, data } : { ok: false, status: res.status, data };
-}`;
-const RESP=[
- {code:'200',text:'OK',name:'LoginOk',cls:'s2',fields:[['token','string','64 hex characters. Sent hashed in kestrel <a href="#/LoginBody">LoginBody</a>'],['expires_in','u32','Seconds; 3600 in every capture'],['ws_url','string','Realtime endpoint, see <a href="#/kestrel">kestrel channel</a>'],['region','string','<code>"eu-1"</code>, <code>"na-2"</code> seen']],
-  ex:'{\n  "token": "9f2c…e41a",\n  "expires_in": 3600,\n  "ws_url": "wss://rt.glimmer.example/kestrel",\n  "region": "eu-1"\n}',seen:'11 captures'},
- {code:'401',text:'Unauthorized',name:'bad_credentials',cls:'s4',fields:[['error','string','<code>"bad_credentials"</code>']],ex:'{\n  "error": "bad_credentials"\n}',seen:'1 capture'},
- {code:'426',text:'Upgrade Required',name:'outdated_client',cls:'s4',fields:[['error','string','<code>"outdated_client"</code>'],['min_build','u32','Lowest accepted build']],ex:'{\n  "error": "outdated_client",\n  "min_build": 1702\n}',seen:'from the binary only',unc:true},
- {code:'429',text:'Too Many Requests',name:'rate_limited',cls:'s4',fields:[['error','string','<code>"rate_limited"</code>']],ex:'{\n  "error": "rate_limited"\n}',seen:'1 capture; Retry-After: 60',unc:true}];
-function httpPage(view,sub){
- const tabs=[['request','Request'],['responses','Responses'],['exchange','Exchange'],...CE];
+function httpPage(key,view,sub){
+ const p=PAGES[key];const tabs=[['request','Request'],['responses','Responses'],['exchange','Exchange'],...CE];
  view=tabs.find(t=>t[0]===view)?view:'request';
  let body='',right='';
+ const ftab=(F,withReq)=>`<table><thead><tr><th>Field</th><th>Type</th>${withReq?'<th></th>':''}<th>Description</th>${withReq?'<th style="text-align:right">Evidence</th>':''}</tr></thead><tbody>${F.map(f=>`<tr class="${f.st||''}"><td class="n">${statusMk(f)}${f.n}</td><td class="t">${esc(f.t)}${f.opt&&!withReq?' <span class="opt">optional</span>':''}</td>${withReq?`<td><span class="${f.opt?'opt':'req'}">${f.opt?'optional':'required'}</span></td>`:''}<td class="d">${f.d||esc(f.c||'')}</td>${withReq?`<td class="e">${f.e||''}</td>`:''}</tr>`).join('')}</tbody></table>`;
  if(view==='request'){
-  right=`<span>3 headers · 4 body fields</span>`;
-  body=`<div class="sub"><h4>Headers</h4><table><thead><tr><th>Name</th><th>Value</th><th>Notes</th></tr></thead><tbody>
-   <tr><td class="n">Content-Type</td><td class="t" style="color:var(--fg)">application/json</td><td class="d"></td></tr>
-   <tr><td class="n">User-Agent</td><td class="t" style="color:var(--fg)">GlimmerClient/1.7.2 (Windows)</td><td class="d">Version from the exe's resources</td></tr>
-   <tr><td class="n">X-Client-Build</td><td class="t" style="color:var(--fg)">1702</td><td class="d">Server answers 426 below <code>min_build</code></td></tr></tbody></table></div>
-   <div class="sub"><h4>Body · application/json</h4><table><thead><tr><th>Field</th><th>Type</th><th></th><th>Description</th><th style="text-align:right">Evidence</th></tr></thead><tbody>
-   <tr><td class="n">user</td><td class="t">string</td><td><span class="req">required</span></td><td class="d">3–24 characters</td><td class="e">12 captures</td></tr>
-   <tr><td class="n">password_hash</td><td class="t">string</td><td><span class="req">required</span></td><td class="d">Lowercase hex SHA-256 of the password, no salt</td><td class="e">+0x2A64</td></tr>
-   <tr><td class="n">build</td><td class="t">u32</td><td><span class="req">required</span></td><td class="d">Same value as <code>X-Client-Build</code></td><td class="e">12 captures</td></tr>
-   <tr class="unc"><td class="n"><span class="mk u">?</span>device_id</td><td class="t">string</td><td><span class="opt">optional</span></td><td class="d">UUID. Missing in 3 of 12 captures; when it's sent is unknown</td><td class="e">9 captures</td></tr></tbody></table></div>`;
+  const H=(p.body?[{n:'Content-Type',v:'application/json'}]:[]).concat(p.headers);
+  right=`<span>${H.length} headers${p.params.length?` · ${p.params.length} path`:''}${p.body?` · ${p.body.fields.length} body fields`:''}</span>`;
+  body=`<div class="sub"><h4>Headers</h4><table><thead><tr><th>Name</th><th>Value</th><th>Notes</th></tr></thead><tbody>${H.map(h=>`<tr><td class="n">${h.n}</td><td class="t" style="color:var(--fg)">${esc(h.v)}</td><td class="d">${h.d||''}</td></tr>`).join('')}</tbody></table></div>`;
+  if(p.params.length)body+=`<div class="sub"><h4>Path parameters</h4><table><thead><tr><th>Name</th><th>Type</th><th>Description</th><th style="text-align:right">Evidence</th></tr></thead><tbody>${p.params.map(x=>`<tr><td class="n">{${x.n}}</td><td class="t">${x.t}</td><td class="d">${x.d||''}</td><td class="e">${x.e||''}</td></tr>`).join('')}</tbody></table></div>`;
+  body+=p.body?`<div class="sub"><h4>Body · application/json · ${p.body.name}</h4>${ftab(p.body.fields,true)}</div>`:'<div class="sub"><h4>Body</h4><p style="color:var(--fg3);font-size:13px">No request body.</p></div>';
  }else if(view==='responses'){
-  const cur=RESP.find(r=>r.code===sub)||RESP[0];
-  right=`<span>${RESP.length} status codes seen</span>`;
-  body=`<div class="stlw"><div class="stl">${RESP.map(r=>`<a href="#/session/responses/${r.code}" class="${r===cur?'on':''}"><b class="${r.cls}">${r.code}</b><span>${r.text}${r.unc?' <span class="mk u">?</span>':''}<small>${r.name}</small></span></a>`).join('')}</div>
-  <div style="flex:1;min-width:0"><div class="sub"><h4>${cur.code} · ${cur.name} <span style="text-transform:none;letter-spacing:0;font-weight:400;margin-left:8px">seen in ${cur.seen}</span></h4><table><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody>${cur.fields.map(f=>`<tr><td class="n">${f[0]}</td><td class="t">${f[1]}</td><td class="d">${f[2]}</td></tr>`).join('')}</tbody></table></div>
-  <div class="sub"><h4>Example</h4>${codeBlock(cur.ex,'cpp')}</div></div></div>`;
-  LASTCODE=cur.ex;
+  const cur=p.resp.find(r=>String(r.code)===sub)||p.resp[0];
+  right=`<span>${p.resp.length} status codes seen</span>`;
+  const ex=JSON.stringify(cur.ex,null,2);
+  body=`<div class="stlw"><div class="stl">${p.resp.map(r=>`<a href="#/${key}/responses/${r.code}" class="${r===cur?'on':''}"><b class="${r.code<300?'s2':'s4'}">${r.code}</b><span>${r.text}${r.unc?' <span class="mk u">?</span>':''}<small>${r.name||r.shape}</small></span></a>`).join('')}</div>
+  <div style="flex:1;min-width:0"><div class="sub"><h4>${cur.code} · ${cur.shape} <span style="text-transform:none;letter-spacing:0;font-weight:400;margin-left:8px">seen in ${cur.seen}</span></h4>${ftab(p.shapes[cur.shape],false)}</div>
+  <div class="sub"><h4>Example</h4>${codeBlock(ex,'cpp')}</div></div></div>`;
+  LASTCODE=ex;
  }else if(view==='exchange'){
-  right=`<span>Capture</span><div class="selbox" style="height:28px">login_03.har${ICON.dd}</div>`;
-  body=`<div class="split2"><div><div class="rawh">Request · 2026-11-30 19:04:11.402</div><pre class="raw"><span class="h">POST</span> /v2/session HTTP/1.1
-<span class="h">Host:</span> api.glimmer.example
-<span class="h">User-Agent:</span> GlimmerClient/1.7.2 (Windows)
-<span class="h">X-Client-Build:</span> 1702
-<span class="h">Content-Type:</span> application/json
-<span class="h">Content-Length:</span> 151
-
-{"user":"wren",
- "password_hash":<span class="r">"‹redacted 64 hex›"</span>,
- "build":1702,
- "device_id":"5b1e0c9a-7f2d-4c61-9a0e-3d8c2b7f4e10"}</pre></div>
-  <div><div class="rawh">Response · 212 ms</div><pre class="raw">HTTP/1.1 <span class="s">200 OK</span>
-<span class="h">Content-Type:</span> application/json
-<span class="h">Content-Length:</span> 168
-<span class="h">X-Request-Id:</span> 01JDZ3K8V7Q2M
-<span class="h">Cache-Control:</span> no-store
-
-{"token":<span class="r">"‹redacted 64 hex›"</span>,
- "expires_in":3600,
- "ws_url":"wss://rt.glimmer.example/kestrel",
- "region":"eu-1"}</pre></div></div><div class="foot"><span>Secrets redacted before the capture was committed</span><span class="r">captures/login_03.har · entry 14 of 61</span></div>`;
+  const x=p.exchange;
+  right=`<span>Capture</span><div class="selbox" style="height:28px">${x.file.split('/').pop()}${ICON.dd}</div>`;
+  body=`<div class="split2"><div><div class="rawh">Request · ${x.at}</div><pre class="raw">${rawHl(x.req)}</pre></div><div><div class="rawh">Response · ${x.ms} ms</div><pre class="raw">${rawHl(x.resp)}</pre></div></div><div class="foot"><span>Secrets redacted before the capture was committed</span><span class="r">${x.file} · ${x.entry}</span></div>`;
  }else{
-  body=srcView('session',view,sub,view==='code'?CODE_LANGS:EXPORTS.http,k=>({cpp:HTTP_CPP,cs:HTTP_CS,rust:HTTP_RS,go:HTTP_GO,js:HTTP_JS,openapi:HTTP_OAS,curl:HTTP_CURL})[k],
-   k=>({cpp:'net.hpp',cs:'SessionApi.cs',rust:'session.rs',go:'login.go',js:'login.mjs',openapi:'login.openapi.yaml',curl:'login.sh'})[k]).body;
+  body=srcView(key,view,sub,view==='code'?CODE_LANGS:EXPORTS.http,k=>genHttp(p,k),
+   (k,ext)=>k==='cpp'?p.file:k==='cs'?pascal(snake(p.op))+'Api.cs':k==='openapi'?`${key}.openapi.yaml`:`${key}.${ext}`).body;
  }
- const ty={notes:[['device_id','Missing in 3 of 12 captures, all from the same machine. Possibly only sent after the first launch.']],sources:[['glimmer.exe+0x2A10','Http::Login (1.7.2)'],['captures/login_*.har','12 logins from 2 machines']],refs:[['LoginBody.token_hash','LoginBody'],['kestrel channel','kestrel']],history:[['2026-11-30','Exchange view from login_03.har'],['2026-11-18','Page created']]};
- return shell({crumb:'<a href="#/">Overview</a><span>/</span><b>HTTP API</b>',title:'<span class="meth">POST</span> /v2/session',kind:'endpoint · JSON',file:'net.hpp',line:12,
-  lead:'Exchanges a user name and password hash for a session token and the realtime server URL. Called once at the login screen; the token is then used by the <a href="#/kestrel">kestrel channel</a>.',
-  facts:[['Host','api.glimmer.example'],['Auth','none'],['Body','application/json'],['Called by','+0x2A10 Http::Login'],['Seen in','12 captures']],
-  body:panel(tabs,view,'session',right,body)+tail(ty,'session'),toc:[['view','Endpoint'],['notes','Notes'],['sources','Sources'],['refs','Referenced by'],['history','History']]});
+ const auth=p.headers.find(h=>h.n==='Authorization');
+ return shell({crumb:`<a href="#/">Overview</a><span>/</span><a href="${groupHref(p.group)}">${groupTitle(p.group)}</a><span>/</span><b>${esc(p.method+' '+p.path)}</b>`,
+  title:`<span class="meth">${p.method}</span> ${esc(p.path)}`,kind:`endpoint · ${p.body?'JSON':'no body'}`,file:p.file,line:p.line,lead:p.lead,
+  facts:p.facts||[['Host',p.host],['Auth',auth?auth.v.split(' ')[0]+' token':'none'],['Body',p.body?'application/json':'none'],['Called by',p.rev.replace(/^[^+]*/,'')],['Seen in',p.seen]],
+  body:panel(tabs,view,key,right,body)+tail(p,key),toc:[['view','Endpoint'],...(p.notes.length?[['notes','Notes']]:[]),['sources','Sources'],['refs','Referenced by'],['history','History']]});
 }
 
-/* ===================== WebSocket page ===================== */
-const MSG=[['0x0101','Login','c','LoginBody','Once, after open','Connecting'],['0x0102','LoginResult','s','LoginResult','Reply to Login','Authenticating'],['0x0110','Ping','c','empty','Every 15 s','any'],['0x0111','Pong','s','empty','Reply to Ping','any'],['0x0201','EnterZone','c','EnterZoneBody','On zone change','Lobby, InZone'],['0x0202','ZoneSnapshot','s','ZoneSnapshot · zlib','Reply to EnterZone','EnteringZone'],['0x0203','EntityUpdate','s','EntityUpdate','~10 per second','InZone'],['0x0301','Chat','c','ChatBody','User sends','Lobby, InZone'],['0x0302','ChatBroadcast','s','ChatBroadcast','Any time','Lobby, InZone'],['0x0401','MoveInput','c','MoveInput','20 per second','InZone'],['0x0F00','Kick','s','KickBody','Then socket closes','any'],['0x0F01','?','s','4 bytes','Seen twice','Lobby','todo']];
-const FRAMES=[
- ['0.305','c','0x0101','Login','50','user "wren", build 1702',`<span class="a">0000</span>  <span class="hd">32 00 01 01 07 00 00 00</span>  <span class="a">header</span>\n<span class="a">0008</span>  07 04 77 72 65 6E 3E 1A  <span class="a">..wren>.</span>\n<span class="a">0010</span>  C2 9D 41 07 B8 55 0F 63  <span class="a">..A..U.c</span>\n<span class="a">  …</span>   <span class="a">+ 22 bytes token_hash</span>\n<span class="a">002E</span>  A6 06 00 00              <span class="a">....</span>`,[['0x00','length','50'],['0x02','opcode','0x0101 Login (BE)'],['0x04','seq','7'],['0x08','proto','7'],['0x09','user','"wren"'],['0x0E','token_hash','3E1AC29D…'],['0x2E','client_build','1702']],'LoginBody'],
- ['0.388','s','0x0102','LoginResult','16','status 0 (ok), player_id 88213',`<span class="a">0000</span>  <span class="hd">10 00 01 02 03 00 00 00</span>  <span class="a">header</span>\n<span class="a">0008</span>  00 00 00 00 95 58 01 00  <span class="a">.....X..</span>`,[['0x00','length','16'],['0x02','opcode','0x0102 LoginResult (BE)'],['0x04','seq','3'],['0x08','status','0 ok'],['0x0C','player_id','88213']],null],
- ['1.920','c','0x0201','EnterZone','14','zone 12, spawn 0',`<span class="a">0000</span>  <span class="hd">0E 00 02 01 08 00 00 00</span>  <span class="a">header</span>\n<span class="a">0008</span>  0C 00 00 00 00 00        <span class="a">......</span>`,[['0x08','zone','12'],['0x0C','spawn','0']],null],
- ['2.105','s','0x0202','ZoneSnapshot','18 852','zlib → 61 204 bytes, 143 entities',null,null,null],
- ['2.207','s','0x0203','EntityUpdate','96','6 entities',null,null,null],
- ['2.311','s','0x0203','EntityUpdate','84','5 entities',null,null,null],
- ['2.402','c','0x0401','MoveInput','20','dx 0.0, dy 1.0, run',null,null,null],
- ['15.300','c','0x0110','Ping','8','',null,null,null],
- ['15.361','s','0x0111','Pong','8','',null,null,null]];
-const WS_CPP=`// wss://<LoginOk.ws_url>, subprotocol "kestrel.v3", binary frames only.
-// Every frame is PacketHeader + body; one packet per frame.
-enum class Opcode : std::uint16_t {           // direction: C = client -> server, S = server -> client
-    Login         = 0x0101,  // C  LoginBody
-    LoginResult   = 0x0102,  // S
-    Ping          = 0x0110,  // C  every 15 s, empty body
-    Pong          = 0x0111,  // S  empty body
-    EnterZone     = 0x0201,  // C
-    ZoneSnapshot  = 0x0202,  // S  zlib-compressed body
-    EntityUpdate  = 0x0203,  // S  about 10 per second
-    Chat          = 0x0301,  // C
-    ChatBroadcast = 0x0302,  // S
-    MoveInput     = 0x0401,  // C  20 per second
-    Kick          = 0x0F00,  // S  then the server closes the socket
-    Unknown0F01   = 0x0F01,  // S  TODO meaning; seen twice, 4-byte body, both in Lobby
-};`;
-const WS_ASYNC=`asyncapi: 3.0.0
-info:
-  title: kestrel realtime channel (reverse-engineered)
-  version: "1.7.2"
-servers:
-  rt:
-    host: rt.glimmer.example
-    pathname: /kestrel
-    protocol: wss
-channels:
-  kestrel:
-    address: /kestrel
-    messages:
-      Login: { $ref: "#/components/messages/Login" }
-      LoginResult: { $ref: "#/components/messages/LoginResult" }
-      Ping: { $ref: "#/components/messages/Ping" }
-      ZoneSnapshot: { $ref: "#/components/messages/ZoneSnapshot" }
-operations:
-  sendLogin:
-    action: send
-    channel: { $ref: "#/channels/kestrel" }
-    messages: [ { $ref: "#/channels/kestrel/messages/Login" } ]
-  receiveLoginResult:
-    action: receive
-    channel: { $ref: "#/channels/kestrel" }
-components:
-  messages:
-    Login:
-      contentType: application/octet-stream
-      description: opcode 0x0101, body LoginBody (see net.hpp)`;
-function wsPage(view,sub){
- const tabs=[['messages','Messages'],['sequence','Sequence'],['transcript','Transcript'],...CE];
+/* ===================== WebSocket: model -> code ===================== */
+const opHex=(p,v)=>hex(v,p.opBase==='u8'?2:4);
+const msgCmt=m=>`${m.dir.toUpperCase()}  ${m.c||(TYPES[m.body]?m.body:'')}`.trimEnd();
+function genWs(p,lang){
+ const O=p.msgs;const w=Math.max(...O.map(o=>o.n.length))+1;const B=p.opBase;
+ const head=[`// ${p.url}, subprotocol "${p.proto}", ${p.framing}.`,'// C = client -> server, S = server -> client.'];
+ const rows=(pre,eq,post)=>alignRuns(O.map(o=>[`${pre}${pad(o.n,w)}${eq} ${opHex(p,o.op)},`,msgCmt(o)]));
+ if(lang==='cpp')return [...head,`enum class ${p.opEnum} : ${CPP[B]} {${p.opBE?'  // stored big-endian':''}`,...rows('    ','='),'};'].join('\n');
+ if(lang==='cs')return [...head,`public enum ${p.opEnum} : ${CS[B]}`,'{',...rows('    ','='),'}'].join('\n');
+ if(lang==='rust')return [...head,`#[repr(${RS[B]})]`,'#[derive(Clone, Copy, Debug, PartialEq, Eq)]',`pub enum ${p.opEnum} {`,...rows('    ','='),'}'].join('\n');
+ if(lang==='go')return [...head,`type ${p.opEnum} ${GO[B]}`,'','const (',...alignRuns(O.map(o=>[`\t${pad(p.opEnum+o.n,w+p.opEnum.length)}${p.opEnum} = ${opHex(p,o.op)}`,msgCmt(o)])),')'].join('\n');
+ if(lang==='js')return [...head,`export const ${p.opEnum} = Object.freeze({`,...alignRuns(O.map(o=>[`  ${pad(o.n+':',w+1)} ${opHex(p,o.op)},`,msgCmt(o)])),'});'].join('\n');
+ if(lang==='asyncapi'){
+  const L=['asyncapi: 3.0.0','info:',`  title: ${yq(SITE.name+' '+p.title+' (reverse-engineered)')}`,`  version: ${yq(SITE.version||'1')}`,`  description: ${yq(p.lead.replace(/<[^>]+>/g,''))}`,'servers:','  rt:',`    host: ${p.host}`,`    pathname: ${p.path}`,'    protocol: wss','channels:',`  ${p.opEnum}:`,`    address: ${p.path}`,'    messages:'];
+  for(const o of O)L.push(`      ${o.n}:`,`        $ref: "#/components/messages/${o.n}"`);
+  L.push('operations:');
+  for(const o of O)L.push(`  ${o.dir==='c'?'send':'receive'}${o.n}:`,`    action: ${o.dir==='c'?'send':'receive'}`,'    channel:',`      $ref: "#/channels/${p.opEnum}"`,'    messages:',`      - $ref: "#/channels/${p.opEnum}/messages/${o.n}"`);
+  L.push('components:','  messages:');
+  for(const o of O)L.push(`    ${o.n}:`,`      name: ${o.n}`,'      contentType: application/octet-stream',`      description: ${yq(`opcode ${opHex(p,o.op)}, ${o.dir==='c'?'client to server':'server to client'}, body ${o.body}. ${o.when}.${o.todo?' Meaning unknown.':''}`)}`);
+  return L.join('\n');
+ }
+}
+function frameHex(hexs,hdr){
+ const H=hexs.split(' ');let s='';
+ for(let r=0;r<H.length;r+=8){const row=H.slice(r,r+8);
+  const bytes=row.map((b,j)=>r+j<hdr?`<span class="hd">${b}</span>`:b).join(' ');
+  const asc=row.map(b=>{const c=parseInt(b,16);return c>31&&c<127?esc(String.fromCharCode(c)):'.'}).join('');
+  s+=`<span class="a">${r.toString(16).toUpperCase().padStart(4,'0')}</span>  ${bytes}${'   '.repeat(8-row.length)}  <span class="a">${r+8<=hdr?'header':asc}</span>\n`}
+ return s.trimEnd();
+}
+function wsPage(key,view,sub){
+ const p=PAGES[key];const tabs=[['messages','Messages'],['sequence','Sequence'],['transcript','Transcript'],...CE];
  view=tabs.find(t=>t[0]===view)?view:'messages';
- let body='',right='';
+ let body='',right='';const cap=p.capture;const mname=op=>{const m=p.msgs.find(m=>m.op===op);return m?(m.todo?'unknown':m.n):'?'};
+ const smLink=p.sm?`<a href="#/${p.sm}">${p.sm}</a>`:'';
  if(view==='messages'){
   right='<span>C = client → server · S = server → client</span>';
-  body=`<table><thead><tr><th>Opcode</th><th>Name</th><th>Dir</th><th>Body</th><th>When</th><th>Valid in</th></tr></thead><tbody>${MSG.map(m=>`<tr class="${m[6]||''}"><td class="op">${m[0]}</td><td class="n">${m[6]?'<span class="mk t">!</span><span style="color:var(--fg3)">unknown</span>':m[1]}</td><td><span class="dir ${m[2]}">${m[2]==='c'?'C → S':'S → C'}</span></td><td class="t" style="color:var(--fg2)">${TYPES[m[3]]?`<a href="#/${m[3]}">${m[3]}</a>`:m[3]}</td><td class="d">${m[4]}</td><td class="d" style="font:12px var(--mono)">${m[5]}</td></tr>`).join('')}</tbody></table>
-  <div class="foot"><span>Opcode is big-endian in the header; everything else is little-endian</span><span class="r">Valid in = client <a href="#/ConnState">ConnState</a> where the message was seen</span></div>`;
+  body=`<table><thead><tr><th>Opcode</th><th>Name</th><th>Dir</th><th>Body</th><th>When</th><th>Valid in</th></tr></thead><tbody>${p.msgs.map(m=>`<tr class="${m.todo?'todo':''}"><td class="op">${opHex(p,m.op)}</td><td class="n">${m.todo?'<span class="mk t">!</span><span style="color:var(--fg3)">unknown</span>':m.n}</td><td><span class="dir ${m.dir}">${m.dir==='c'?'C → S':'S → C'}</span></td><td class="t" style="color:var(--fg2)">${TYPES[m.body]?`<a href="#/${m.body}">${m.body}</a>`:esc(m.body)}</td><td class="d">${m.when}</td><td class="d" style="font:12px var(--mono)">${m.valid}</td></tr>`).join('')}</tbody></table>
+  <div class="foot"><span>${p.header?`Every frame starts with <a href="#/${p.header}">${p.header}</a>`:'No header: byte 0 is the opcode'}${p.opBE?'; the opcode is big-endian':''}</span>${p.sm?`<span class="r">Valid in = client ${smLink} where the message was seen</span>`:''}</div>`;
  }else if(view==='sequence'){
-  right=`<span>Capture</span><div class="selbox" style="height:28px">ws_07.bin${ICON.dd}</div>`;
-  body='<div class="svgw">'+seqSvg()+'</div><div class="foot"><span><i style="background:var(--c2s)"></i>client → server</span><span><i style="background:var(--s2c)"></i>server → client</span><span>Dashed: repeated message, collapsed</span><span class="r">Client state from <a href="#/ConnState">ConnState</a></span></div>';
+  right=`<span>Capture</span><div class="selbox" style="height:28px">${cap.file.split('/').pop()}${ICON.dd}</div>`;
+  body='<div class="svgw">'+seqSvg(p)+`</div><div class="foot"><span><i style="background:var(--c2s)"></i>client → server</span><span><i style="background:var(--s2c)"></i>server → client</span><span>Dashed: repeated message, collapsed</span>${p.sm?`<span class="r">Client state from ${smLink}</span>`:''}</div>`;
  }else if(view==='transcript'){
-  const pick=sub!=null?+sub:0;
-  right=`<span>Capture</span><div class="selbox" style="height:28px">ws_07.bin${ICON.dd}</div><span>212 frames · showing 9</span>`;
-  body=`<table><thead><tr><th>Time</th><th>Dir</th><th>Opcode</th><th>Name</th><th style="text-align:right">Bytes</th><th>Summary</th></tr></thead><tbody>`+FRAMES.map((r,i)=>{
-   let row=`<tr class="click ${i===pick?'pick':''}" data-href="#/kestrel/transcript/${i}"><td class="o">${r[0]}</td><td><span class="dir ${r[1]}">${r[1]==='c'?'C → S':'S → C'}</span></td><td class="op">${r[2]}</td><td class="n">${r[3]}</td><td class="z" style="text-align:right">${r[4]}</td><td class="d">${r[5]}</td></tr>`;
-   if(i===pick)row+=`<tr><td colspan="6" style="padding:0">${r[6]?`<div class="frame"><pre>${r[6]}</pre><table>${r[7].map(f=>`<tr><td class="o">${f[0]}</td><td class="n">${f[1]}</td><td class="d">${f[2]}</td></tr>`).join('')}${r[8]?`<tr><td></td><td colspan="2" style="font-size:12px"><a href="#/${r[8]}">Open ${r[8]} →</a></td></tr>`:''}</table></div>`:`<div class="frame" style="display:block"><div class="msg">Body not decoded in this view${r[3]==='ZoneSnapshot'?' (zlib; see ZoneSnapshot)':''}. Header: length ${r[4]}, opcode ${r[2]}.</div></div>`}</td></tr>`;
-   return row}).join('')+'</tbody></table><div class="foot"><span>Click a frame to open it</span><span class="r">captures/ws_07.bin · decoded with tools/kdump.py</span></div>';
+  const pick=sub!=null&&sub!==''?+sub:0;
+  right=`<span>Capture</span><div class="selbox" style="height:28px">${cap.file.split('/').pop()}${ICON.dd}</div><span>${cap.total} frames · showing ${cap.frames.length}</span>`;
+  body=`<table><thead><tr><th>Time</th><th>Dir</th><th>Opcode</th><th>Name</th><th style="text-align:right">Bytes</th><th>Summary</th></tr></thead><tbody>`+cap.frames.map((r,i)=>{
+   let row=`<tr class="click ${i===pick?'pick':''}" data-href="#/${key}/transcript/${i}"><td class="o">${r.t}</td><td><span class="dir ${r.dir}">${r.dir==='c'?'C → S':'S → C'}</span></td><td class="op">${opHex(p,r.op)}</td><td class="n">${mname(r.op)}</td><td class="z" style="text-align:right">${String(r.len).replace(/\B(?=(\d{3})+$)/g,' ')}</td><td class="d">${esc(r.sum)}</td></tr>`;
+   if(i===pick)row+=`<tr><td colspan="6" style="padding:0">${r.hex?`<div class="frame"><pre>${frameHex(r.hex,cap.hdr)}</pre><table>${r.dec.map(f=>`<tr><td class="o">${f[0]}</td><td class="n">${f[1]}</td><td class="d">${esc(f[2])}</td></tr>`).join('')}${r.link?`<tr><td></td><td colspan="2" style="font-size:12px"><a href="#/${r.link}">Open ${r.link} →</a></td></tr>`:''}</table></div>`:`<div class="frame" style="display:block"><div class="msg">Body not decoded in this view. ${r.len} bytes, opcode ${opHex(p,r.op)}.</div></div>`}</td></tr>`;
+   return row}).join('')+`</tbody></table><div class="foot"><span>Click a frame to open it</span><span class="r">${cap.file} · decoded with ${cap.by}</span></div>`;
  }else{
-  body=srcView('kestrel',view,sub,view==='code'?CODE_LANGS:EXPORTS.ws,k=>k==='cpp'?WS_CPP:k==='asyncapi'?WS_ASYNC:genWs(k),
-   (k,ext)=>k==='cpp'?'net.hpp':k==='asyncapi'?'kestrel.asyncapi.yaml':k==='cs'?'Opcode.cs':'opcode.'+ext).body;
+  body=srcView(key,view,sub,view==='code'?CODE_LANGS:EXPORTS.ws,k=>genWs(p,k),
+   (k,ext)=>k==='cpp'?p.file:k==='asyncapi'?`${key}.asyncapi.yaml`:k==='cs'?p.opEnum+'.cs':snake(p.opEnum)+'.'+ext).body;
  }
- const ty={notes:[['0x0F01','Arrived twice, both times in Lobby about 40 s after login, 4-byte body 00 00 00 05. No handler found in OnPacket; possibly a server-side notice the client ignores.']],sources:[['captures/ws_*.bin','23 sessions, 2 machines'],['glimmer.exe+0x31C0','NetClient::OnPacket']],refs:[['LoginOk.ws_url','session'],['ConnState','ConnState']],history:[['2026-12-02','0x0F01 added as unknown'],['2026-11-20','Page created']]};
- return shell({crumb:'<a href="#/">Overview</a><span>/</span><a href="#/kestrel">Realtime</a><span>/</span><b>kestrel channel</b>',title:'kestrel',kind:'WebSocket channel · binary',file:'net.hpp',line:40,
-  lead:'The realtime connection used after login. Every WebSocket frame carries exactly one packet: an 8-byte <a href="#/PacketHeader">PacketHeader</a> followed by a body chosen by the opcode.',
-  facts:[['URL','LoginOk.ws_url'],['Subprotocol','kestrel.v3'],['Frames','binary, 1 packet'],['Keepalive','Ping 15 s · drop 45 s'],['Messages','11 known · 1 unknown']],
-  body:panel(tabs,view,'kestrel',right,body)+tail(ty,'kestrel'),toc:[['view','Channel'],['notes','Notes'],['sources','Sources'],['refs','Referenced by'],['history','History']]});
+ const known=p.msgs.filter(m=>!m.todo).length,unk=p.msgs.length-known;
+ return shell({crumb:`<a href="#/">Overview</a><span>/</span><a href="${groupHref(p.group)}">${groupTitle(p.group)}</a><span>/</span><b>${p.title}</b>`,title:key,kind:'WebSocket channel · binary',file:p.file,line:p.line,lead:p.lead,
+  facts:p.facts||[['URL',p.url.replace(/^wss:\/\/</,'').replace(/>$/,'').replace(/^wss:\/\//,'')],['Subprotocol',p.proto],['Header',p.header||'none, opcode byte'],['Keepalive',p.keepalive],['Messages',`${known} known${unk?` · ${unk} unknown`:''}`]],
+  body:panel(tabs,view,key,right,body)+tail(p,key),toc:[['view','Channel'],...(p.notes.length?[['notes','Notes']]:[]),['sources','Sources'],['refs','Referenced by'],['history','History']]});
 }
-function seqSvg(){
+function seqSvg(p){
  const cs=getComputedStyle(document.documentElement);const C=n=>cs.getPropertyValue(n).trim();
- const X={c:370,a:650,r:910};
- const M=[['c','a','POST /v2/session','0.000',''],['a','c','200 { token, ws_url }','0.212',''],['c','r','GET /kestrel   Upgrade: websocket','0.240',''],['r','c','101 Switching Protocols','0.301','Connecting'],['c','r','0x0101 Login','0.305','Authenticating','LoginBody'],['r','c','0x0102 LoginResult  ok','0.388','Lobby'],['c','r','0x0201 EnterZone  zone=12','1.920','EnteringZone'],['r','c','0x0202 ZoneSnapshot  18.4 KB','2.105','InZone'],['r','c','0x0203 EntityUpdate  × 131','2.2 – 15.2','','','d'],['c','r','0x0110 Ping','15.300',''],['r','c','0x0111 Pong','15.361','']];
- let s=`<svg class="dia" width="1030" height="580" viewBox="0 0 1030 580"><defs>${['c2s','s2c'].map(k=>`<marker id="m-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${C('--'+k)}"/></marker>`).join('')}</defs>`;
- for(const [k,lab,sub] of [['c','Client','glimmer.exe'],['a','api','HTTPS'],['r','rt','WebSocket']])s+=`<rect x="${X[k]-70}" y="12" width="140" height="42" rx="8" fill="${C('--panel2')}" stroke="${C('--line2')}"/><text x="${X[k]}" y="31" text-anchor="middle" fill="${C('--fg')}" font-size="13" font-weight="600">${lab}</text><text x="${X[k]}" y="46" text-anchor="middle" fill="${C('--fg3')}" font-size="10.5">${sub}</text><line x1="${X[k]}" y1="54" x2="${X[k]}" y2="570" stroke="${C('--line2')}" stroke-dasharray="3 4"/>`;
- s+=`<text x="20" y="30" fill="${C('--fg3')}" font-size="10.5">TIME (s)</text><text x="112" y="30" fill="${C('--fg3')}" font-size="10.5">CLIENT STATE</text>`;
+ const A=p.seq.actors,S=p.seq.steps;const hasState=S.some(s=>s[4]);const x0=hasState?330:200,W=1030;
+ const X={};A.forEach(([k],i)=>X[k]=A.length===1?(x0+W)/2:x0+40+i*((W-x0-120)/(A.length-1)));
+ const H=92+S.reduce((a,s)=>a+((s[5]||{}).rep?54:44),0)+20;
+ let s=`<svg class="dia" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><defs>${['c2s','s2c'].map(k=>`<marker id="m-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${C('--'+k)}"/></marker>`).join('')}</defs>`;
+ for(const [k,lab,sub] of A)s+=`<rect x="${X[k]-70}" y="12" width="140" height="42" rx="8" fill="${C('--panel2')}" stroke="${C('--line2')}"/><text x="${X[k]}" y="31" text-anchor="middle" fill="${C('--fg')}" font-size="13" font-weight="600">${lab}</text><text x="${X[k]}" y="46" text-anchor="middle" fill="${C('--fg3')}" font-size="10.5">${sub}</text><line x1="${X[k]}" y1="54" x2="${X[k]}" y2="${H-10}" stroke="${C('--line2')}" stroke-dasharray="3 4"/>`;
+ s+=`<text x="20" y="30" fill="${C('--fg3')}" font-size="10.5">TIME (s)</text>`+(hasState?`<text x="112" y="30" fill="${C('--fg3')}" font-size="10.5">CLIENT STATE</text>`:'');
  let y=92;const stY=[];
- for(const m of M){const x1=X[m[0]],x2=X[m[1]],dir=x2>x1?1:-1,k=m[0]==='c'?'c2s':'s2c';
-  s+=`<line x1="${x1}" y1="${y}" x2="${x2-dir*2}" y2="${y}" stroke="${C('--'+k)}" stroke-width="1.4" ${m[6]?'stroke-dasharray="6 5"':''} marker-end="url(#m-${k})"/>`;
-  s+=m[5]?`<a href="#/${m[5]}"><text x="${(x1+x2)/2}" y="${y-8}" text-anchor="middle" fill="${C('--acc')}" font-size="12">${m[2]}  →</text></a>`:`<text x="${(x1+x2)/2}" y="${y-8}" text-anchor="middle" fill="${C('--shade1')}" font-size="12">${esc(m[2])}</text>`;
+ for(const m of S){const o=m[5]||{};const x1=X[m[0]],x2=X[m[1]],dir=x2>x1?1:-1,k=m[0]==='c'?'c2s':'s2c';
+  s+=`<line x1="${x1}" y1="${y}" x2="${x2-dir*2}" y2="${y}" stroke="${C('--'+k)}" stroke-width="1.4" ${o.rep?'stroke-dasharray="6 5"':''} marker-end="url(#m-${k})"/>`;
+  s+=o.link?`<a href="#/${o.link}"><text x="${(x1+x2)/2}" y="${y-8}" text-anchor="middle" fill="${C('--acc')}" font-size="12">${esc(m[2])}  →</text></a>`:`<text x="${(x1+x2)/2}" y="${y-8}" text-anchor="middle" fill="${C('--shade1')}" font-size="12">${esc(m[2])}</text>`;
   s+=`<text x="20" y="${y+4}" fill="${C('--fg3')}" font-size="11.5">${m[3]}</text>`;
-  if(m[4])stY.push([y,m[4]]);y+=m[6]?54:44}
- stY.forEach(([sy,n],i)=>{const ny=i+1<stY.length?stY[i+1][0]:560;const on=n==='InZone';s+=`<a href="#/ConnState"><rect x="112" y="${sy-2}" width="3" height="${ny-sy-6}" fill="${on?C('--acc'):C('--line2')}"/><text x="122" y="${sy+4}" fill="${on?C('--acc'):C('--fg2')}" font-size="12">${n}</text></a>`});
+  if(m[4])stY.push([y,m[4]]);y+=o.rep?54:44}
+ stY.forEach(([sy,n],i)=>{const ny=i+1<stY.length?stY[i+1][0]:H-20;const last=i===stY.length-1;s+=`<a href="#/${p.sm}/diagram/${n}"><rect x="112" y="${sy-2}" width="3" height="${ny-sy-6}" fill="${last?C('--acc'):C('--line2')}"/><text x="122" y="${sy+4}" fill="${last?C('--acc'):C('--fg2')}" font-size="12">${n}</text></a>`});
  return s+'</svg>';
 }
 
-/* ===================== State machine page ===================== */
-const STS=['Disconnected','Connecting','Authenticating','Lobby','EnteringZone','InZone'];
-const TRS=[['Disconnected','SocketOpen','Connecting','local','WebSocket opened'],['Connecting','LoginSent','Authenticating','C 0x0101',''],['Authenticating','LoginOk','Lobby','S 0x0102','status == 0'],['Authenticating','LoginFailed','Disconnected','S 0x0102','status != 0'],['Lobby','EnterZoneSent','EnteringZone','C 0x0201',''],['EnteringZone','ZoneSnapshot','InZone','S 0x0202',''],['InZone','EnterZoneSent','EnteringZone','C 0x0201','teleport or zone change'],['Lobby','Kick','Disconnected','S 0x0F00',''],['InZone','Kick','Disconnected','S 0x0F00',''],['InZone','PingTimeout','Disconnected','local','no Pong for 45 s'],['InZone','SocketClosed','Disconnected','local','']];
-const EVS=['SocketOpen','LoginSent','LoginOk','LoginFailed','EnterZoneSent','ZoneSnapshot','Kick','PingTimeout','SocketClosed','0x0F01'];
-const SM_CPP=`// rev glimmer.exe+0x31C0 NetClient::OnPacket (switch on state_)
-enum class ConnState : std::uint8_t {
-    Disconnected   = 0,
-    Connecting     = 1,  // WebSocket opening
-    Authenticating = 2,  // Login sent, waiting for LoginResult
-    Lobby          = 3,
-    EnteringZone   = 4,  // EnterZone sent, waiting for ZoneSnapshot
-    InZone         = 5,
-};
-
-enum class ConnEvent : std::uint8_t {
-    SocketOpen, SocketClosed, PingTimeout,     // local events; ping timeout is 45 s
-    LoginSent, LoginOk, LoginFailed,           // LoginResult.status == 0 / != 0
-    EnterZoneSent, ZoneSnapshot, Kick,
-};
-
-struct Transition { ConnState from; ConnEvent on; ConnState to; };
-
-// Observed transitions. Pairs not listed are ignored (default case at +0x31C0).
-inline constexpr std::array<Transition, 11> kTransitions{{
-    {ConnState::Disconnected,   ConnEvent::SocketOpen,    ConnState::Connecting},
-    {ConnState::Connecting,     ConnEvent::LoginSent,     ConnState::Authenticating},
-    {ConnState::Authenticating, ConnEvent::LoginOk,       ConnState::Lobby},
-    {ConnState::Authenticating, ConnEvent::LoginFailed,   ConnState::Disconnected},
-    {ConnState::Lobby,          ConnEvent::EnterZoneSent, ConnState::EnteringZone},
-    {ConnState::EnteringZone,   ConnEvent::ZoneSnapshot,  ConnState::InZone},
-    {ConnState::InZone,         ConnEvent::EnterZoneSent, ConnState::EnteringZone},
-    {ConnState::Lobby,          ConnEvent::Kick,          ConnState::Disconnected},
-    {ConnState::InZone,         ConnEvent::Kick,          ConnState::Disconnected},
-    {ConnState::InZone,         ConnEvent::PingTimeout,   ConnState::Disconnected},
-    {ConnState::InZone,         ConnEvent::SocketClosed,  ConnState::Disconnected},
-}};
-// TODO: Lobby + Opcode::Unknown0F01 (no state change seen in 2 captures).
-
-// Compile-time checks: every state is reachable and every state but Disconnected can be left.
-static_assert(reachable(ConnState::Lobby) && can_leave(ConnState::Lobby) /* ...all states */);`;
-const SM_MERMAID=`stateDiagram-v2
-    [*] --> Disconnected
-    Disconnected --> Connecting: SocketOpen
-    Connecting --> Authenticating: LoginSent
-    Authenticating --> Lobby: LoginOk
-    Authenticating --> Disconnected: LoginFailed
-    Lobby --> EnteringZone: EnterZoneSent
-    EnteringZone --> InZone: ZoneSnapshot
-    InZone --> EnteringZone: EnterZoneSent (teleport)
-    Lobby --> Disconnected: Kick
-    InZone --> Disconnected: Kick / PingTimeout / SocketClosed
-    note right of Lobby: 0x0F01 seen here, effect unknown`;
-function smPage(view,sub){
- const tabs=[['diagram','Diagram'],['transitions','Transitions'],['matrix','Matrix'],...CE];
+/* ===================== State machines: model -> code ===================== */
+function genSm(p,lang){
+ const S=p.states,V=p.events,T=p.trs,E=p.enumName,EV=p.evEnum;
+ const TN=E+'Transition',K='k'+E+'Transitions',R=snakeUp(E)+'_TRANSITIONS',sn=snake(E);
+ const sw=Math.max(...S.map(s=>s.n.length))+1,tw=Math.max(...S.map(s=>s.n.length)),ew=Math.max(...V.map(e=>e.n.length));
+ const head=`// rev ${p.rev}`;
+ const todo=(p.unknown||[]).map(u=>`// TODO: ${u.s} + ${u.e}: ${u.d}.`);
+ const final=S.filter(s=>!T.some(t=>t.f===s.n)).map(s=>s.n);
+ const ign=`// Observed transitions. Pairs not listed: ${p.ignored}.`;
+ if(lang==='cpp'){
+  const L=[head,`enum class ${E} : ${CPP[p.base]} {`,...alignRuns(S.map((s,i)=>[`    ${pad(s.n,sw)}= ${i},`,s.c||''])),'};','',
+   `enum class ${EV} : ${CPP[p.base]} {`,...alignRuns(V.map(e=>[`    ${e.n},`,e.c||''])),'};','',`struct ${TN} {`,`    ${E} from;`,`    ${EV} on;`,`    ${E} to;`,'};','',
+   ign,`inline constexpr std::array<${TN}, ${T.length}> ${K}{{`,
+   ...alignRuns(T.map(t=>[`    {${pad(E+'::'+t.f+',',tw+E.length+3)}${pad(EV+'::'+t.e+',',ew+EV.length+3)}${E}::${t.t}},`,t.cond||''])),'}};',...todo,'',
+   '// Compile-time checks: every state is reachable, and every state that is not final can be left.',
+   `constexpr bool reachable(${E} s) {`,`    if (s == ${E}::${p.initial}) return true;  // initial state`,`    for (const auto& t : ${K}) if (t.to == s) return true;`,'    return false;','}',
+   `constexpr bool can_leave(${E} s) {`,`    for (const auto& t : ${K}) if (t.from == s) return true;`,'    return false;','}',
+   `static_assert(${S.map(s=>`reachable(${E}::${s.n})`).join(' &&\n              ')});`];
+  const leave=S.filter(s=>!final.includes(s.n));if(leave.length)L.push(`static_assert(${leave.map(s=>`can_leave(${E}::${s.n})`).join(' &&\n              ')});`);
+  return L.join('\n');
+ }
+ if(lang==='cs')return [head,`public enum ${E} : ${CS[p.base]}`,'{',...alignRuns(S.map((s,i)=>[`    ${pad(s.n,sw)}= ${i},`,s.c||''])),'}','',`public enum ${EV} : ${CS[p.base]}`,'{',...alignRuns(V.map(e=>[`    ${e.n},`,e.c||''])),'}','',
+  `public readonly record struct ${TN}(${E} From, ${EV} On, ${E} To);`,'',`public static class ${E}Machine`,'{',`    ${ign}`,`    public static readonly ${TN}[] Transitions =`,'    [',
+  ...alignRuns(T.map(t=>[`        new(${pad(E+'.'+t.f+',',tw+E.length+2)}${pad(EV+'.'+t.e+',',ew+EV.length+2)}${E}.${t.t}),`,t.cond||''])),'    ];','',
+  `    public static ${E}? Next(${E} from, ${EV} on)`,'    {','        foreach (var t in Transitions)','            if (t.From == from && t.On == on) return t.To;','        return null;  // not in the table','    }','}',...todo].join('\n');
+ if(lang==='rust')return [head,`#[repr(${RS[p.base]})]`,'#[derive(Clone, Copy, Debug, PartialEq, Eq)]',`pub enum ${E} {`,...alignRuns(S.map((s,i)=>[`    ${pad(s.n,sw)}= ${i},`,s.c||''])),'}','','#[derive(Clone, Copy, Debug, PartialEq, Eq)]',`pub enum ${EV} {`,...alignRuns(V.map(e=>[`    ${e.n},`,e.c||''])),'}','',
+  `pub struct ${TN} {`,`    pub from: ${E},`,`    pub on: ${EV},`,`    pub to: ${E},`,'}','',ign,`pub const ${R}: [${TN}; ${T.length}] = [`,
+  ...alignRuns(T.map(t=>[`    ${TN} { from: ${pad(E+'::'+t.f+',',tw+E.length+3)}on: ${pad(EV+'::'+t.e+',',ew+EV.length+3)}to: ${E}::${t.t} },`,t.cond||''])),'];',...todo,'',
+  `pub fn ${sn}_next(from: ${E}, on: ${EV}) -> Option<${E}> {`,`    ${R}.iter().find(|t| t.from == from && t.on == on).map(|t| t.to)`,'}','',
+  '// Compile-time check: every state is reachable.',`const fn ${sn}_reachable(s: ${E}) -> bool {`,'    let mut i = 0;',`    while i < ${R}.len() {`,`        if ${R}[i].to as u8 == s as u8 {`,'            return true;','        }','        i += 1;','    }',`    s as u8 == ${E}::${p.initial} as u8`,'}',
+  `const _: () = assert!(${S.map(s=>`${sn}_reachable(${E}::${s.n})`).join(' && ')});`].join('\n');
+ if(lang==='go')return [head,`type ${E} ${GO[p.base]}`,'','const (',...alignRuns(S.map((s,i)=>[`\t${pad(E+s.n,sw+E.length)}${E} = ${i}`,s.c||''])),')','',`type ${EV} ${GO[p.base]}`,'','const (',...alignRuns(V.map((e,i)=>[`\t${pad(EV+e.n,Math.max(...V.map(v=>v.n.length))+EV.length+1)}${EV} = ${i}`,e.c||''])),')','',
+  `type ${TN} struct {`,`\tFrom ${E}`,`\tOn   ${EV}`,`\tTo   ${E}`,'}','',`// ${E}Transitions are the observed transitions. Pairs not listed: ${p.ignored}.`,`var ${E}Transitions = [...]${TN}{`,
+  ...alignRuns(T.map(t=>[`\t{${E}${t.f}, ${EV}${t.e}, ${E}${t.t}},`,t.cond||''])),'}','',
+  `// Next${E} returns the next state, or false if the pair is not in the table.`,`func Next${E}(from ${E}, on ${EV}) (${E}, bool) {`,`\tfor _, t := range ${E}Transitions {`,'\t\tif t.From == from && t.On == on {','\t\t\treturn t.To, true','\t\t}','\t}','\treturn from, false','}',...(todo.length?['',...todo]:[])].join('\n');
+ if(lang==='js')return [head,`export const ${E} = Object.freeze({`,...alignRuns(S.map((s,i)=>[`  ${pad(s.n+':',sw+1)} ${i},`,s.c||''])),'});','',`export const ${EV} = Object.freeze({`,...alignRuns(V.map((e,i)=>[`  ${e.n}: ${i},`,e.c||''])),'});','',
+  `// Observed transitions as [from, on, to]. Pairs not listed: ${p.ignored}.`,`export const ${R} = Object.freeze([`,
+  ...alignRuns(T.map(t=>[`  [${pad(E+'.'+t.f+',',tw+E.length+2)} ${pad(EV+'.'+t.e+',',ew+EV.length+2)} ${E}.${t.t}],`,t.cond||''])),']);','',
+  '/** @returns {number|undefined} the next state, or undefined if the pair is not in the table */',`export function next${E}(from, on) {`,`  const t = ${R}.find(([f, e]) => f === from && e === on);`,'  return t ? t[2] : undefined;','}',...todo].join('\n');
+ if(lang==='mermaid'){
+  const g=new Map();for(const t of T){const k=t.f+'>'+t.t;g.set(k,[...(g.get(k)||[]),t.e])}
+  return ['stateDiagram-v2',`    [*] --> ${p.initial}`,...[...g].map(([k,ev])=>{const [a,b]=k.split('>');return `    ${a} --> ${b}: ${ev.join(' / ')}`}),...(p.unknown||[]).map(u=>`    note right of ${u.s}: ${u.e} seen here, effect unknown`)].join('\n');
+ }
+}
+function smPage(key,view,sub){
+ const p=PAGES[key];const tabs=[['diagram','Diagram'],['transitions','Transitions'],['matrix','Matrix'],...CE];
  view=tabs.find(t=>t[0]===view)?view:'diagram';
- let body='',right='';
- const focus=STS.includes(sub)?sub:null;
+ let body='',right='';const ST=p.states.map(s=>s.n),T=p.trs,U=p.unknown||[];
+ const focus=ST.includes(sub)?sub:null;const reset=n=>n===p.initial;
  if(view==='diagram'){
   right='<span>Click a state to see its transitions</span>';
-  body='<div class="svgw">'+smSvg(focus)+'</div>';
-  if(focus){const out=TRS.filter(t=>t[0]===focus),inn=TRS.filter(t=>t[2]===focus);
-   body+=`<div class="smout"><b>${focus}</b> &nbsp;·&nbsp; in: ${inn.map(t=>`${t[0]} <span style="color:var(--fg3)">(${t[1]})</span>`).join(', ')||'initial state'} &nbsp;·&nbsp; out: ${out.map(t=>`${t[2]} <span style="color:var(--fg3)">(${t[1]})</span>`).join(', ')||'none'}${focus==='Lobby'?' &nbsp;·&nbsp; <span style="color:var(--unc)">0x0F01: unknown</span>':''}</div>`}
-  body+='<div class="foot"><span><i style="background:var(--fg3)"></i>Normal flow</span><span><i style="background:var(--todo)"></i>To Disconnected</span><span><i style="background:var(--unc)"></i>Unknown: seen, effect not understood</span><span class="r">Drawn from the transition table; nothing appears that the table doesn\'t contain</span></div>';
+  body='<div class="svgw">'+smSvg(key,focus)+'</div>';
+  if(focus){const out=T.filter(t=>t.f===focus),inn=T.filter(t=>t.t===focus),uk=U.filter(u=>u.s===focus);
+   body+=`<div class="smout"><b>${focus}</b> &nbsp;·&nbsp; in: ${inn.map(t=>`${t.f} <span style="color:var(--fg3)">(${t.e})</span>`).join(', ')||'initial state'} &nbsp;·&nbsp; out: ${out.map(t=>`${t.t} <span style="color:var(--fg3)">(${t.e})</span>`).join(', ')||'none'}${uk.map(u=>` &nbsp;·&nbsp; <span style="color:var(--unc)">${u.e}: unknown</span>`).join('')}</div>`}
+  body+=`<div class="foot"><span><i style="background:var(--fg3)"></i>Normal flow</span><span><i style="background:var(--todo)"></i>Back to ${p.initial}</span>${U.length?'<span><i style="background:var(--unc)"></i>Unknown: seen, effect not understood</span>':''}<span class="r">Drawn from the transition table; nothing appears that the table doesn't contain</span></div>`;
  }else if(view==='transitions'){
-  right=`<span>${TRS.length} transitions</span>${copyBtn()}`;
-  LASTCODE=TRS.map(t=>t.join('\t')).join('\n');
-  body=`<table><thead><tr><th>From</th><th>Event</th><th>Trigger</th><th>To</th><th>Condition</th><th style="text-align:right">Evidence</th></tr></thead><tbody>${TRS.map(t=>`<tr><td class="n">${t[0]}</td><td class="t" style="color:var(--fg)">${t[1]}</td><td><span class="dir ${t[3][0]==='C'?'c':t[3][0]==='S'?'s':'l'}">${t[3]}</span></td><td class="n" style="color:${t[2]==='Disconnected'?'var(--todo)':'var(--fg)'}">${t[2]}</td><td class="d">${t[4]}</td><td class="e">${t[3]==='local'?'+0x31C0':'ws_*.bin'}</td></tr>`).join('')}<tr class="unc"><td class="n"><span class="mk u">?</span>Lobby</td><td class="t" style="color:var(--fg)">0x0F01</td><td><span class="dir s">S 0x0F01</span></td><td class="n" style="color:var(--fg3)">unknown</td><td class="d">No state change seen in 2 captures; no handler found</td><td class="e">ws_11, ws_19</td></tr></tbody></table>`;
+  right=`<span>${T.length} transitions</span>${copyBtn()}`;
+  LASTCODE=T.map(t=>[t.f,t.e,t.t,t.trig,t.cond||''].join('\t')).join('\n');
+  body=`<table><thead><tr><th>From</th><th>Event</th><th>Trigger</th><th>To</th><th>Condition</th><th style="text-align:right">Evidence</th></tr></thead><tbody>${T.map(t=>`<tr><td class="n">${t.f}</td><td class="t" style="color:var(--fg)">${t.e}</td><td><span class="dir ${t.trig[0]==='C'?'c':t.trig[0]==='S'?'s':'l'}">${t.trig}</span></td><td class="n" style="color:${reset(t.t)?'var(--todo)':'var(--fg)'}">${t.t}</td><td class="d">${t.cond||''}</td><td class="e">${t.ev||''}</td></tr>`).join('')}${U.map(u=>`<tr class="unc"><td class="n"><span class="mk u">?</span>${u.s}</td><td class="t" style="color:var(--fg)">${u.e}</td><td><span class="dir s">${u.trig}</span></td><td class="n" style="color:var(--fg3)">unknown</td><td class="d">${u.d}</td><td class="e">${u.ev}</td></tr>`).join('')}</tbody></table>`;
  }else if(view==='matrix'){
+  const EVS=[...p.events.map(e=>e.n),...new Set(U.map(u=>u.e))];
   right='<span>Rows: current state · columns: event · hover a cell</span>';
-  body=`<table class="mx"><thead><tr><th class="rh"></th>${EVS.map(e=>`<th>${e.replace(/([a-z])([A-Z])/g,'$1<br>$2')}</th>`).join('')}</tr></thead><tbody>${STS.map(s=>`<tr><td class="rh">${s}</td>${EVS.map(e=>{if(s==='Lobby'&&e==='0x0F01')return `<td class="uk" data-tip="Lobby + 0x0F01: seen twice, effect unknown">?</td>`;const t=TRS.find(t=>t[0]===s&&t[1]===e);return t?`<td class="go" data-tip="${s} + ${e} → ${t[2]}${t[4]?' ('+t[4]+')':''}">${t[2]==='Disconnected'?'<span style="color:var(--todo)">Disc.</span>':t[2]}</td>`:`<td class="ig" data-tip="${s} + ${e}: ignored (default case)">·</td>`}).join('')}</tr>`).join('')}</tbody></table>
-  <div class="foot"><span><b style="font-family:var(--mono);color:var(--fg)">State</b> moves there</span><span><b style="font-family:var(--mono)">·</b> ignored (default case at +0x31C0)</span><span><b style="color:var(--unc);font-family:var(--mono)">?</b> seen, effect unknown</span><span class="r">60 cells · 11 transitions · 48 ignored · 1 unknown</span></div>`;
+  let go=0,ig=0;
+  body=`<table class="mx"><thead><tr><th class="rh"></th>${EVS.map(e=>`<th>${e.replace(/([a-z])([A-Z])/g,'$1<br>$2')}</th>`).join('')}</tr></thead><tbody>${ST.map(s=>`<tr><td class="rh">${s}</td>${EVS.map(e=>{const u=U.find(u=>u.s===s&&u.e===e);if(u)return `<td class="uk" data-tip="${s} + ${e}: ${esc(u.d)}">?</td>`;const t=T.find(t=>t.f===s&&t.e===e);if(t){go++;return `<td class="go" data-tip="${s} + ${e} → ${t.t}${t.cond?' ('+esc(t.cond)+')':''}">${reset(t.t)?`<span style="color:var(--todo)">${t.t.length>8?t.t.slice(0,4)+'.':t.t}</span>`:t.t}</td>`}ig++;return `<td class="ig" data-tip="${s} + ${e}: ${esc(p.ignored)}">·</td>`}).join('')}</tr>`).join('')}</tbody></table>`;
+  body+=`<div class="foot"><span><b style="font-family:var(--mono);color:var(--fg)">State</b> moves there</span><span><b style="font-family:var(--mono)">·</b> ${esc(p.ignored)}</span>${U.length?'<span><b style="color:var(--unc);font-family:var(--mono)">?</b> seen, effect unknown</span>':''}<span class="r">${ST.length*EVS.length} cells · ${go} transitions · ${ig} ignored${U.length?` · ${U.length} unknown`:''}</span></div>`;
  }else{
-  body=srcView('ConnState',view,sub,view==='code'?CODE_LANGS:EXPORTS.sm,k=>k==='cpp'?SM_CPP:k==='mermaid'?SM_MERMAID:genSm(k),
-   (k,ext)=>k==='cpp'?'net.hpp':k==='mermaid'?'connstate.mmd':k==='cs'?'ConnState.cs':'connstate.'+ext).body;
+  body=srcView(key,view,sub,view==='code'?CODE_LANGS:EXPORTS.sm,k=>genSm(p,k),(k,ext)=>k==='cpp'?p.file:k==='cs'?p.enumName+'.cs':`${snake(p.enumName)}.${ext}`).body;
  }
- const ty={notes:[['Lobby + 0x0F01','Arrived twice in Lobby with no visible effect. The OnPacket switch has no case for it, so it may be dropped; a capture with a debugger breakpoint on the default case would settle it.']],sources:[['glimmer.exe+0x31C0','NetClient::OnPacket, switch on state_'],['captures/ws_*.bin','23 sessions']],refs:[['kestrel channel (Valid in)','kestrel'],['Sequence view','kestrel']],history:[['2026-12-02','0x0F01 noted as unknown'],['2026-11-22','Page created; C++ table with reachability asserts']]};
- return shell({crumb:'<a href="#/">Overview</a><span>/</span><a href="#/ConnState">State machines</a><span>/</span><b>ConnState</b>',title:'ConnState',kind:'state machine · u8',file:'net.hpp',line:68,
-  lead:'The client\'s connection state, kept in <code>NetClient::state_</code>. Incoming packets are dispatched by a switch on this state; pairs not handled fall through to a default case that drops the packet.',
-  facts:[['States','6'],['Transitions','11 observed'],['Unknown','1 (0x0F01 in Lobby)'],['Owner','+0x31C0 OnPacket'],['Initial','Disconnected']],
-  body:panel(tabs,view,'ConnState',right,body)+tail(ty,'ConnState'),toc:[['view','Machine'],['notes','Notes'],['sources','Sources'],['refs','Referenced by'],['history','History']]});
+ return shell({crumb:`<a href="#/">Overview</a><span>/</span><a href="${groupHref(p.group)}">${groupTitle(p.group)}</a><span>/</span><b>${key}</b>`,title:key,kind:`state machine · ${p.base}`,file:p.file,line:p.line,lead:p.lead,
+  facts:p.facts||[['States',String(ST.length)],['Transitions',`${T.length} observed`],['Unknown',U.length?U.map(u=>u.e+' in '+u.s).join(', '):'none'],['Owner',p.owner],['Initial',p.initial]],
+  body:panel(tabs,view,key,right,body)+tail(p,key),toc:[['view','Machine'],...(p.notes.length?[['notes','Notes']]:[]),['sources','Sources'],['refs','Referenced by'],['history','History']]});
 }
-function smSvg(focus){
- const cs=getComputedStyle(document.documentElement);const C=n=>cs.getPropertyValue(n).trim();
- const W=150,H=48,N={Disconnected:[30,130],Connecting:[290,130],Authenticating:[550,130],Lobby:[810,130],InZone:[550,330],EnteringZone:[810,330]};
- const dim=(a,b)=>focus&&a!==focus&&b!==focus?' opacity=".25"':'';
+
+// State diagram laid out from the table, so it can't show anything the table doesn't hold.
+// States go in breadth-first order from the initial state, snaking through rows of at most 4.
+// Neighbours get straight arrows; every other edge is routed orthogonally in its own lane:
+// above the row for edges within a row, otherwise down, through the left gutter, and in from above.
+function smSvg(key,focus){
+ const p=PAGES[key];const cs=getComputedStyle(document.documentElement);const C=n=>cs.getPropertyValue(n).trim();
+ const ST=p.states.map(s=>s.n);
+ const depth={[p.initial]:0};const q=[p.initial];while(q.length){const s=q.shift();for(const t of p.trs)if(t.f===s&&depth[t.t]==null){depth[t.t]=depth[s]+1;q.push(t.t)}}
+ const order=[...ST].sort((a,b)=>((depth[a]??99)-(depth[b]??99))||ST.indexOf(a)-ST.indexOf(b));
+ const COLS=Math.min(4,order.length),NW=150,NH=48,GX=110,GUT=96,LS=20;
+ const cell={};order.forEach((n,i)=>{const r=Math.floor(i/COLS),k=i%COLS;cell[n]={r,c:r%2?COLS-1-k:k}});
+ const rows=Math.ceil(order.length/COLS);
+ const E=new Map();for(const t of p.trs){const k=t.f+'>'+t.t;if(!E.has(k))E.set(k,{f:t.f,t:t.t,ev:[]});E.get(k).ev.push(t.e)}
+ const adj=(a,b)=>{const A=cell[a],B=cell[b];return (A.r===B.r&&Math.abs(A.c-B.c)===1)||(A.c===B.c&&Math.abs(A.r-B.r)===1)};
+ const lanes={};const lane=g=>(lanes[g]=(lanes[g]||0)+1);
+ const edges=[...E.values()].map(e=>({...e,kind:adj(e.f,e.t)?'adj':'lane'}));
+ // longest edges get the outermost lanes, so lanes nest instead of crossing
+ const span=e=>Math.abs(cell[e.f].c-cell[e.t].c)+10*Math.abs(cell[e.f].r-cell[e.t].r);
+ for(const e of edges.filter(e=>e.kind==='lane').sort((a,b)=>span(a)-span(b))){const A=cell[e.f],B=cell[e.t];if(A.r===B.r)e.la=lane('above'+A.r);else{e.lb=lane('below'+A.r);e.la=lane('above'+B.r);e.lg=lane('gutter')}}
+ const top=r=>{let y=34+(lanes['above0']||0)*LS;for(let i=1;i<=r;i++)y+=NH+44+((lanes['below'+(i-1)]||0)+(lanes['above'+i]||0))*LS;return y};
+ const X=n=>GUT+cell[n].c*(NW+GX),Y=n=>top(cell[n].r);
+ const W=GUT+COLS*NW+(COLS-1)*GX+((p.unknown||[]).length?100:40);const H=top(rows-1)+NH+28+(lanes['below'+(rows-1)]||0)*LS;
+ const dim=(a,b)=>focus&&a!==focus&&b!==focus?' opacity=".22"':'';
  const mk=(id,c)=>`<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`;
- let s=`<svg class="dia" width="1030" height="440" viewBox="0 0 1030 440"><defs>${mk('m',C('--fg3'))}${mk('mr',C('--todo'))}${mk('ma',C('--unc'))}</defs>`;
- const L=(a,b,x1,y1,x2,y2,lab,lx,ly,anc='middle')=>`<g${dim(a,b)}><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${C('--fg3')}" stroke-width="1.4" marker-end="url(#m)"/><text x="${lx}" y="${ly}" text-anchor="${anc}" fill="${C('--fg2')}" font-size="11.5">${lab}</text></g>`;
- s+=`<circle cx="10" cy="154" r="6" fill="${C('--fg')}"/><line x1="16" y1="154" x2="28" y2="154" stroke="${C('--fg3')}" stroke-width="1.4" marker-end="url(#m)"/>`;
- s+=L('Disconnected','Connecting',180,154,288,154,'SocketOpen',234,146)+L('Connecting','Authenticating',440,154,548,154,'LoginSent',494,146)+L('Authenticating','Lobby',700,154,808,154,'LoginOk',754,146);
- s+=L('Lobby','EnteringZone',885,178,885,328,'EnterZoneSent',895,258,'start')+L('EnteringZone','InZone',810,346,702,346,'ZoneSnapshot',756,338);
- s+=`<g${dim('InZone','EnteringZone')}><line x1="700" y1="366" x2="808" y2="366" stroke="${C('--fg3')}" stroke-width="1.4" marker-end="url(#m)"/><text x="756" y="394" text-anchor="middle" fill="${C('--fg2')}" font-size="11.5">EnterZoneSent (teleport)</text></g>`;
- const R=(a,d,lab,lx,ly)=>`<g${dim(a,'Disconnected')}><path d="${d}" fill="none" stroke="${C('--todo')}" stroke-width="1.3" marker-end="url(#mr)"/><text x="${lx}" y="${ly}" text-anchor="middle" fill="${C('--todo')}" font-size="11.5">${lab}</text></g>`;
- s+=R('Authenticating','M625 128 C 625 70, 125 70, 118 127','LoginFailed',372,78)+R('Lobby','M885 128 C 885 20, 95 20, 92 127','Kick',490,42)+R('InZone','M548 354 L 125 354 Q 105 354 105 334 L 105 180','Kick · PingTimeout · SocketClosed',330,346);
- s+=`<g${dim('Lobby','Lobby')}><path d="M960 142 C 1015 135, 1015 172, 962 166" fill="none" stroke="${C('--unc')}" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ma)"/><text x="992" y="124" text-anchor="middle" fill="${C('--unc')}" font-size="11.5">0x0F01 ?</text></g>`;
- STS.forEach((n,i)=>{const [x,y]=N[n];const on=n===focus;s+=`<a href="#/ConnState/diagram/${on?'':n}" class="node"><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="9" fill="${on?C('--acc-soft'):C('--panel2')}" stroke="${on?C('--acc'):C('--line2')}" stroke-width="${on?1.5:1}"/><text x="${x+W/2}" y="${y+22}" text-anchor="middle" fill="${C('--fg')}" font-size="12.5" font-weight="600">${n}</text><text x="${x+W/2}" y="${y+38}" text-anchor="middle" fill="${C('--fg3')}" font-size="10.5">= ${i}</text></a>`});
+ let s=`<svg class="dia" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><defs>${mk('m',C('--fg3'))}${mk('mr',C('--todo'))}${mk('ma',C('--unc'))}</defs>`;
+ const txt=(x,y,t,c,anc='middle')=>`<text x="${x}" y="${y}" text-anchor="${anc}" fill="${c}" font-size="11.5">${esc(t)}</text>`;
+ const ix=X(p.initial),iy=Y(p.initial)+NH/2;
+ s+=`<circle cx="${ix-34}" cy="${iy}" r="6" fill="${C('--fg')}"/><line x1="${ix-28}" y1="${iy}" x2="${ix-2}" y2="${iy}" stroke="${C('--fg3')}" stroke-width="1.4" marker-end="url(#m)"/>`;
+ for(const e of edges){const red=e.t===p.initial;const c=red?C('--todo'):C('--fg3'),lc=red?C('--todo'):C('--fg2'),m=red?'mr':'m';
+  const lab=e.ev.join(' · ');const A=cell[e.f],B=cell[e.t];
+  const twin=e.kind==='adj'&&edges.some(o=>o.f===e.t&&o.t===e.f&&o.kind==='adj');const off=twin?(ST.indexOf(e.f)<ST.indexOf(e.t)?-9:9):0;
+  let g='';
+  if(e.kind==='adj'&&A.r===B.r){const d=B.c>A.c?1:-1;const y=Y(e.f)+NH/2+off;const x1=d>0?X(e.f)+NW:X(e.f),x2=d>0?X(e.t)-2:X(e.t)+NW+2;
+   g=`<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${c}" stroke-width="1.4" marker-end="url(#${m})"/>`+txt((x1+x2)/2,off>0?y+16:y-7,lab,lc)}
+  else if(e.kind==='adj'){const d=B.r>A.r?1:-1;const x=X(e.f)+NW/2+off*2;const y1=d>0?Y(e.f)+NH:Y(e.f),y2=d>0?Y(e.t)-2:Y(e.t)+NH+2;
+   g=`<line x1="${x}" y1="${y1}" x2="${x}" y2="${y2}" stroke="${c}" stroke-width="1.4" marker-end="url(#${m})"/>`+txt(x+(off<0?-8:8),(y1+y2)/2+4,lab,lc,off<0?'end':'start')}
+  else if(A.r===B.r){const ly=Y(e.f)-14-(e.la-1)*LS;const k=B.c>A.c?1:-1;const x1=X(e.f)+NW/2+k*(18+e.la*6),x2=X(e.t)+NW/2-k*(18+e.la*6);
+   g=`<path d="M${x1} ${Y(e.f)} V${ly+6} Q${x1} ${ly} ${x1+k*6} ${ly} H${x2-k*6} Q${x2} ${ly} ${x2} ${ly+6} V${Y(e.t)-2}" fill="none" stroke="${c}" stroke-width="1.3" marker-end="url(#${m})"/>`+txt((x1+x2)/2,ly-5,lab,lc)}
+  else{const yb=Y(e.f)+NH+14+(e.lb-1)*LS,ya=Y(e.t)-14-(e.la-1)*LS,gx=GUT-22-(e.lg-1)*12;const x1=X(e.f)+NW/2-24-e.lb*6,x2=X(e.t)+NW/2-24-e.la*6;
+   g=`<path d="M${x1} ${Y(e.f)+NH} V${yb} H${gx} V${ya} H${x2} V${Y(e.t)-2}" fill="none" stroke="${c}" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#${m})"/>`+txt(Math.max(gx+8,x1-8),yb-5,lab,lc,'end').replace('text-anchor="end"',`text-anchor="${x1-8>gx+120?'end':'start'}"`)}
+  s+=`<g${dim(e.f,e.t)}>${g}</g>`}
+ for(const u of (p.unknown||[])){const x=X(u.s)+NW,y=Y(u.s);s+=`<g${dim(u.s,u.s)}><path d="M${x} ${y+14} C ${x+55} ${y+6}, ${x+55} ${y+44}, ${x+2} ${y+36}" fill="none" stroke="${C('--unc')}" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ma)"/>${txt(x+38,y-4,u.e+' ?',C('--unc'))}</g>`}
+ ST.forEach((n,i)=>{const x=X(n),y=Y(n);const on=n===focus;s+=`<a href="#/${key}/diagram/${on?'':n}" class="node"><rect x="${x}" y="${y}" width="${NW}" height="${NH}" rx="9" fill="${on?C('--acc-soft'):C('--panel2')}" stroke="${on?C('--acc'):C('--line2')}" stroke-width="${on?1.5:1}"/><text x="${x+NW/2}" y="${y+22}" text-anchor="middle" fill="${C('--fg')}" font-size="12.5" font-weight="600">${n}</text><text x="${x+NW/2}" y="${y+38}" text-anchor="middle" fill="${C('--fg3')}" font-size="10.5">= ${i}</text></a>`});
  return s+'</svg>';
 }
 
 /* ===================== Overview ===================== */
+const strip=s=>s.replace(/<[^>]+>/g,'');
+function pageStats(k){
+ if(TYPES[k]){const t=TYPES[k];if(t.fields){const u=t.fields.filter(f=>f.st).length;return [strip(t.lead).split('. ')[0],`${t.fields.length} fields${u?` · ${u} uncertain`:' · confirmed'}`,100*(t.fields.length-u)/t.fields.length]}
+  const u=t.values.filter(v=>v.st).length;return [`${t.base} ${t.kind==='flags'?'bit mask':'enum'}`,`${t.values.length} ${t.kind==='flags'?'bits':'values'}${u?` · ${u} open`:''}`,100*(t.values.length-u)/t.values.length]}
+ const p=PAGES[k];
+ if(p.kind==='http'){const F=[...(p.body?p.body.fields:[]),...Object.values(p.shapes).flat()];const u=F.filter(f=>f.st).length;return [strip(p.lead).split('. ')[0],`${F.length} fields · ${p.resp.length} responses${u?` · ${u} uncertain`:''}`,100*(F.length-u)/F.length]}
+ if(p.kind==='ws'){const u=p.msgs.filter(m=>m.todo).length;return [`WebSocket, ${p.proto}`,`${p.msgs.length} opcodes${u?` · ${u} unknown`:''}`,100*(p.msgs.length-u)/p.msgs.length]}
+ const u=(p.unknown||[]).length;return [strip(p.lead).split('. ')[0],`${p.states.length} states · ${p.trs.length} transitions${u?` · ${u} unknown`:''}`,100*p.trs.length/(p.trs.length+u)];
+}
 function overview(){
- const card=(href,title,txt,meta,pct)=>`<a class="card" href="#/${href}"><b>${title}</b><p>${txt}</p><div class="bar"><i style="width:${pct}%"></i></div><small>${meta}</small></a>`;
+ const card=k=>{const [txt,meta,pct]=pageStats(k);const t=txt.length>70?txt.slice(0,68)+'…':txt;return `<a class="card" href="#/${k}"><b>${esc(pageTitle(k))}</b><p>${esc(t)}</p><div class="bar"><i style="width:${Math.round(pct)}%"></i></div><small>${meta}</small></a>`};
+ const all=[...Object.entries(TYPES),...Object.entries(PAGES)];
+ const fields=Object.values(TYPES).flatMap(t=>t.fields||[]).concat(Object.values(PAGES).filter(p=>p.kind==='http').flatMap(p=>[...(p.body?p.body.fields:[]),...Object.values(p.shapes).flat()]));
+ const conf=fields.filter(f=>!f.st).length;
+ const hist=all.flatMap(([k,t])=>(t.history||[]).map(([d,x])=>[d,k,x])).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,6);
+ const count=kind=>Object.values(PAGES).filter(p=>p.kind===kind).length;
  return `<div class="inner"><div class="col">
  <div class="crumbs"><b>Overview</b></div>
- <div class="titlerow"><h1>glimmer</h1><span class="kind">reverse-engineered formats · 1.7.2</span></div>
- <p class="lead">Save files, the login API, the realtime protocol and client state, documented from the parser in <code>src/</code>, captures in <code>captures/</code> and disassembly of <code>glimmer.exe</code> 1.7.2. Every page is generated from the C++ headers in <code>docs/formats/</code>.</p>
- <div class="facts"><div><small>Types</small><b>7</b></div><div><small>Endpoints</small><b>1</b></div><div><small>Opcodes</small><b>12 (1 unknown)</b></div><div><small>Fields confirmed</small><b>31 of 36</b></div><div><small>Headers compile</small><b>clang 22 · g++ 15</b></div></div>
- <h2>Save file</h2><div class="cards">${card('Save','Save','Top-level .gsav record','13 fields · 2 uncertain',85)}${card('Item','Item','4-byte inventory entry','3 fields · confirmed',100)}${card('SaveFlags','SaveFlags','u8 bit mask','3 bits · 1 TODO',66)}</div>
- <h2>Network</h2><div class="cards">${card('session','POST /v2/session','Login, returns token and ws_url','4 + 4 fields · 1 uncertain',88)}${card('kestrel','kestrel channel','Realtime WebSocket, binary','12 opcodes · 1 unknown',92)}${card('LoginBody','LoginBody','Body of opcode 0x0101','4 fields · 1 uncertain',75)}</div>
- <h2>State machines</h2><div class="cards">${card('ConnState','ConnState','Client connection state','6 states · 11 transitions · 1 unknown',92)}</div>
- <h2>Recent changes</h2><div class="hist"><div><span>2026-12-20</span><a href="#/Save">Save</a>.checksum marked uncertain</div><div><span>2026-12-02</span><a href="#/kestrel">kestrel</a> 0x0F01 added as unknown</div><div><span>2026-11-30</span><a href="#/session">POST /v2/session</a> exchange from login_03.har</div><div><span>2026-11-22</span><a href="#/ConnState">ConnState</a> page created</div></div>
+ <div class="titlerow"><h1>${SITE.name}</h1><span class="kind">${SITE.sub}</span></div>
+ <p class="lead">${SITE.lead}</p>
+ <div class="facts"><div><small>Types</small><b>${Object.keys(TYPES).length}</b></div><div><small>Endpoints</small><b>${count('http')}</b></div><div><small>Channels · machines</small><b>${count('ws')} · ${count('sm')}</b></div><div><small>Fields confirmed</small><b>${conf} of ${fields.length}</b></div><div><small>Headers compile</small><b>${SITE.compile}</b></div></div>
+ ${GROUPS.map(([g,t,items])=>`<h2>${t}</h2><div class="cards">${items.map(card).join('')}</div>`).join('')}
+ <h2>Recent changes</h2><div class="hist">${hist.map(([d,k,x])=>`<div><span>${d}</span><span style="font:inherit;color:inherit"><a href="#/${k}">${esc(pageTitle(k))}</a>: ${x}</span></div>`).join('')}</div>
  </div></div>`;
+}
+
+/* ===================== search index ===================== */
+function index(){
+ const out=[];
+ for(const [n,t] of Object.entries(TYPES)){out.push({label:n,sub:t.kind,href:`#/${n}`,grp:groupTitle(t.group)});
+  if(t.fields)for(const f of t.fields)out.push({label:`${n}.${f.n}`,sub:shortType(f.t),href:`#/${n}/table/${f.n}`,grp:n});
+  if(t.values)for(const v of t.values)out.push({label:`${n}.${v.n}`,sub:hex(v.v,t.base==='u16'?4:2),href:`#/${n}/table/${v.n}`,grp:n});}
+ for(const [k,p] of Object.entries(PAGES)){
+  out.push({label:p.title,sub:{http:'endpoint',ws:'WebSocket',sm:'state machine'}[p.kind],href:`#/${k}`,grp:groupTitle(p.group)});
+  if(p.kind==='http'){for(const r of p.resp)out.push({label:`${p.path} ${r.code} ${r.name||r.shape}`,sub:'response',href:`#/${k}/responses/${r.code}`,grp:p.title});
+   for(const n of shapeNames(p))out.push({label:n,sub:'JSON',href:`#/${k}/${p.body&&p.body.name===n?'request':'responses/'+(p.resp.find(r=>r.shape===n)||{}).code}`,grp:p.title})}
+  if(p.kind==='ws')for(const m of p.msgs)out.push({label:`${opHex(p,m.op)} ${m.todo?'unknown':m.n}`,sub:m.dir==='c'?'C → S':'S → C',href:`#/${k}/messages`,grp:p.title});
+  if(p.kind==='sm')for(const s of p.states)out.push({label:`${k}.${s.n}`,sub:'state',href:`#/${k}/diagram/${s.n}`,grp:k});
+ }
+ // every RVA a source list mentions
+ for(const [k,t] of [...Object.entries(TYPES),...Object.entries(PAGES)])for(const [a,b] of t.sources||[]){const m=a.match(/\+0x[0-9A-Fa-f]+/);if(m)out.push({label:`${m[0]} ${b.split(/[;(,]/)[0].trim()}`,sub:'RVA',href:`#/${k}`,grp:a.split('+')[0]})}
+ return out;
 }
 
 /* ===================== router ===================== */
 function sidebar(cur){
  const lab=k=>TYPES[k]?[k,TYPES[k].kind==='struct'?(allFixed(TYPES[k])?hex(TYPES[k].size):'var'):TYPES[k].base]:[PAGES[k].title,''];
- $('#side').innerHTML=`<div class="grp"><a href="#/" class="${!cur?'on':''}">Overview</a></div>`+GROUPS.map(([g,t,items])=>`<div class="grp"><h6>${t}</h6>${items.map(k=>{const [n,i]=lab(k);return `<a href="#/${k}" class="${k===cur?'on':''} ${k==='session'?'m':''}">${n}<i>${i}</i></a>`}).join('')}</div>`).join('');
+ $('#side').innerHTML=`<div class="grp"><a href="#/" class="${!cur?'on':''}">Overview</a></div>`+GROUPS.map(([g,t,items])=>`<div class="grp"><h6>${t}</h6>${items.map(k=>{const [n,i]=lab(k);return `<a href="#/${k}" class="${k===cur?'on':''} ${PAGES[k]&&PAGES[k].kind==='http'?'m':''}">${n}<i>${i}</i></a>`}).join('')}</div>`).join('');
  const grp=cur?(TYPES[cur]||PAGES[cur]).group:null;
  $('#nav').innerHTML=NAV.map(([l,k])=>`<a href="#/${k}" class="${(k===''&&!cur)||(k&&(TYPES[k]||PAGES[k]).group===grp)?'on':''}">${l}</a>`).join('');
 }
@@ -1364,13 +1360,13 @@ function route(){
  let html;
  if(!name)html=overview();
  else if(TYPES[name]){state.sel=(view==='code'||view==='export'?parts[3]:sub)||null;html=typePage(name,view,sub)}
- else if(PAGES[name]){const p=PAGES[name];html=p.kind==='http'?httpPage(view,sub):p.kind==='ws'?wsPage(view,sub):smPage(view,sub)}
+ else if(PAGES[name]){html={http:httpPage,ws:wsPage,sm:smPage}[PAGES[name].kind](name,view,sub)}
  else html=overview();
  const keep=main.dataset.page===name;
  const y=main.scrollTop;
  main.innerHTML=html;main.dataset.page=name||'';
  sidebar(name&&(TYPES[name]||PAGES[name])?name:null);
- document.title=(name?(TYPES[name]?name:PAGES[name]?PAGES[name].title:'')+' · ':'')+'glimmer formats';
+ document.title=(name?(TYPES[name]?name:PAGES[name]?PAGES[name].title:'')+' · ':'')+SITE.name+' '+SITE.tag;
  main.scrollTop=keep?y:0;
  wire();
  if(sub&&TYPES[name]){const r=document.getElementById('f-'+sub);if(r){pin(sub);r.classList.add('flash');r.scrollIntoView({block:'center'})}}
@@ -1397,20 +1393,6 @@ function wire(){
 }
 
 /* ===================== search ===================== */
-function index(){
- const out=[];
- for(const [n,t] of Object.entries(TYPES)){out.push({label:n,sub:t.kind,href:`#/${n}`,grp:groupTitle(t.group)});
-  if(t.fields)for(const f of t.fields)out.push({label:`${n}.${f.n}`,sub:shortType(f.t),href:`#/${n}/table/${f.n}`,grp:n,extra:f.src});
-  if(t.values)for(const v of t.values)out.push({label:`${n}.${v.n}`,sub:hex(v.v,t.base==='u16'?4:2),href:`#/${n}/table/${v.n}`,grp:n});}
- out.push({label:'POST /v2/session',sub:'endpoint',href:'#/session',grp:'HTTP API'});
- for(const r of RESP)out.push({label:`/v2/session ${r.code} ${r.name}`,sub:'response',href:`#/session/responses/${r.code}`,grp:'HTTP API'});
- out.push({label:'kestrel channel',sub:'WebSocket',href:'#/kestrel',grp:'Realtime'});
- for(const m of MSG)out.push({label:`${m[0]} ${m[1]==='?'?'unknown':m[1]}`,sub:m[2]==='c'?'C → S':'S → C',href:'#/kestrel/messages',grp:'Opcode'});
- out.push({label:'ConnState',sub:'state machine',href:'#/ConnState',grp:'State machines'});
- for(const s of STS)out.push({label:`ConnState.${s}`,sub:'state',href:`#/ConnState/diagram/${s}`,grp:'ConnState'});
- for(const r of ['+0x12A0 LoadSave','+0x1388 VerifySave','+0x2A10 Http::Login','+0x31C0 NetClient::OnPacket','+0x3204 NetClient::SendLogin'])out.push({label:r,sub:'RVA',href:r.includes('Http')?'#/session':r.includes('OnPacket')?'#/ConnState':r.includes('SendLogin')?'#/LoginBody':'#/Save',grp:'glimmer.exe 1.7.2'});
- return out;
-}
 const IDX=index();let palSel=0,palRes=[];
 function openPal(){$('#scrim').classList.add('open');$('#q').value='';renderPal();setTimeout(()=>$('#q').focus(),0)}
 function closePal(){$('#scrim').classList.remove('open')}
@@ -1441,6 +1423,7 @@ document.addEventListener('click',()=>$('#verMenu').classList.remove('open'));
 window.addEventListener('hashchange',()=>{$('#side').classList.remove('open');route()});
 $('#sideBtn').addEventListener('click',e=>{e.stopPropagation();$('#side').classList.toggle('open')});
 document.addEventListener('click',e=>{if(!e.target.closest('#side'))$('#side').classList.remove('open')});
+$('.brand').innerHTML=`<div class="mk">${SITE.name[0]}</div>${SITE.name} <span>${SITE.tag}</span>`;
 route();
 </script>
 </body>

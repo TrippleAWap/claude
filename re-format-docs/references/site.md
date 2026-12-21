@@ -84,17 +84,39 @@ In the `<script>`:
     Leave it out when there are no real bytes; the Hex tab then disappears.
   - Offsets, the C++, C#, Rust, Go, JS, C, ImHex, 010 and Kaitai output are all
     generated from these entries.
-- `PAGES`, `GROUPS`, `NAV`: the sidebar groups, the top nav, and the page order (which
-  sets Previous / Next).
-- HTTP, WebSocket and state-machine pages:
-  - Their data lives in `HTTP_*`, `RESP`, `MSG`, `FRAMES`, `WS_*`, `SM_*`, `STS`, `TRS`,
-    `EVS` and `SMEV`.
-  - The C# / Rust / Go / JS for WebSocket opcodes and state machines are generated from
-    `WS_CPP`, `SM_CPP` and `TRS`. The HTTP code is written by hand in each language;
-    compile it (see below).
-  - These page functions hold one endpoint, one channel and one machine, and the
-    sequence and state diagrams have hand-placed coordinates. For more than one of a
-    kind, make the page function take its data as a parameter instead of copying it.
+- `SITE`: name, version, tag, subtitle, the compilers the headers were checked with, and
+  the overview lead. The overview's cards and counts are generated from `TYPES` and `PAGES`.
+- `PAGES`: one entry per HTTP endpoint, WebSocket channel or state machine, keyed by its
+  route name. Add as many of each kind as the headers have; each page's views, code,
+  exports and diagrams are generated from its entry. Every entry has `kind`
+  (`http`/`ws`/`sm`), `group`, `title`, `file`, `line`, `lead`, `notes`, `sources`, `refs`
+  and `history`, plus:
+  - `http`: `method`, `host`, `path` (with `{param}`s), `op` (the generated function name),
+    `rev` (module+RVA of the caller), `seen`; `headers` (`n`, `v`, `d`; `arg` and `pre`
+    when the value is a parameter, e.g. `pre:'Bearer '`); `params` (`n`, `t`, `ex`, `d`,
+    `e`); `body` (`{name, ex, fields}` or `null`); `shapes` (JSON object name → fields
+    `n`, `t`, `c`, optional `opt`, `st`, `d`; `t` is `string bool u32 i32 u64 f64`, a shape
+    name, or either plus `[]`); `resp` (`code`, `text`, `shape`, `ex`, `seen`, and `name`
+    when two codes share a shape); `exchange` (one captured raw request and response,
+    secrets redacted).
+  - `ws`: `url`, `host`, `path`, `proto`, `header` (a `TYPES` struct or `null`), `sm` (the
+    state machine page or `null`), `framing`, `opEnum`, `opBase`, `opBE`, `keepalive`;
+    `msgs` (`op`, `n`, `dir` `c`/`s`, `body`, `when`, `valid`, `c`, `todo`); `capture`
+    (`file`, `total`, `by`, `hdr` = header length, `frames` with `t`, `dir`, `op`, `len`,
+    `sum`, and for decoded frames `hex` and `dec` rows); `seq` (`actors` as
+    `[id, name, sub]`, `steps` as `[from, to, label, time, state, {link, rep}]`).
+  - `sm`: `enumName`, `base`, `evEnum`, `initial`, `owner`, `holder`, `rev`, `ignored`
+    (where unhandled pairs go); `states` (`n`, `c`); `events` (`n`, `c`); `trs`
+    (`f`, `e`, `t`, `trig`, `cond`, `ev`); `unknown` (pairs seen but not understood:
+    `s`, `e`, `trig`, `d`, `ev`).
+- Diagrams are laid out automatically. The sequence diagram puts one lifeline per actor
+  and one row per step (`rep` steps are dashed). The state diagram orders states by a
+  breadth-first walk from `initial`, in rows of four that snake so forward edges stay
+  short; back edges and edges that skip a row run in lanes above and below, and
+  self-loops sit on the state. Check the Diagram shot of each machine anyway: past about
+  12 states, consider splitting the machine.
+- `GROUPS`, `NAV`: the sidebar groups, the top nav, and the page order (which sets
+  Previous / Next). Every `TYPES` and `PAGES` key belongs in exactly one group.
 
 ## Checking the site
 
@@ -112,10 +134,13 @@ In the `<script>`:
 3. Compile what the Code and Export tabs show, with whatever toolchains are installed:
    ```
    cd <scratch>/sitecheck/code
+   for f in cpp/*.hpp; do for cc in clang++ g++; do      # through an include line, so
+     printf '#include "%s"\n' "${f#cpp/}" | $cc -std=c++20 -Wall -Wextra -Wpedantic \
+       -Werror -fsyntax-only -Icpp -x c++ -; done; done     # #pragma once doesn't warn
    (cd cs && dotnet build)                       # TreatWarningsAsErrors is on
    (cd rust && cargo check)                      # --offline if the crates are cached
    (cd go && go vet ./... && go build ./... && gofmt -l .)   # gofmt must list nothing
-   for f in js/*.mjs; do node --check "$f"; done
+   for f in js/*.mjs; do node --check "$f" && node -e "import('./$f')"; done
    clang -x c -std=c11 -fsyntax-only -Wall -Wextra -Werror c/types.h
    ```
    For each language, say whether it was compiled or not. The files in `code/export/`

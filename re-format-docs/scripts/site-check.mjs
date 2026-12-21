@@ -7,6 +7,7 @@
 //   index.html + sheet.json   every page x view route, for mockup-sheet's shoot.mjs
 //                             (node <mockup-sheet>/scripts/shoot.mjs <out-dir>; exit 2 = JS errors)
 //   code/<lang>/...           the text of every Code and Export view, laid out to compile:
+//     cpp/   clang++ / g++ -std=c++20 -fsyntax-only (one namespace per unit)
 //     cs/    dotnet build              rust/  cargo check (--offline if deps are cached)
 //     go/    go vet ./... && go build ./... && gofmt -l .
 //     js/    node --check each file, then import it      c/  clang -x c -fsyntax-only
@@ -30,7 +31,7 @@ return {TYPES, PAGES, CODE_LANGS, EXPORTS, typePage, httpPage, wsPage, smPage, l
 const VIEWS = { http: ['request', 'responses', 'exchange'], ws: ['messages', 'sequence', 'transcript'], sm: ['diagram', 'transitions', 'matrix'] };
 const pageFn = { http: S.httpPage, ws: S.wsPage, sm: S.smPage };
 const text = (name, mode, k) => {
-  if (S.TYPES[name]) S.typePage(name, mode, k); else pageFn[S.PAGES[name].kind](mode, k);
+  if (S.TYPES[name]) S.typePage(name, mode, k); else pageFn[S.PAGES[name].kind](name, mode, k);
   return S.last();
 };
 const mod = n => n.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
@@ -55,12 +56,22 @@ fs.writeFileSync(path.join(out, 'sheet.json'), JSON.stringify({ title: 'Site smo
 // ---- code, grouped into compile units: 'types' (all struct/enum pages) + one per other page
 const C = path.join(out, 'code');
 fs.rmSync(C, { recursive: true, force: true });
-const units = [['types', Object.keys(S.TYPES)], ...Object.keys(S.PAGES).map(n => [n, [n]])];
+// C++ needs a type declared before use: enums, then structs once everything they name exists.
+const typeOrder = (() => {
+  const left = Object.keys(S.TYPES), done = [];
+  const deps = n => (S.TYPES[n].fields || []).map(f => f.t.name || f.t.of).filter(x => S.TYPES[x]);
+  while (left.length) { const i = left.findIndex(n => deps(n).every(d => done.includes(d))); done.push(...left.splice(i < 0 ? 0 : i, 1)); }
+  return done;
+})();
+const units = [['types', typeOrder], ...Object.keys(S.PAGES).map(n => [n, [n]])];
+const CPP_PRELUDE = '#pragma once\n#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <optional>\n#include <string>\n#include <variant>\n#include <vector>\n';
 const w = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s.endsWith('\n') ? s : s + '\n'); };
 const rsMods = [];
 let rsDeps = '';
 for (const [unit, names] of units) {
   const get = k => names.map(n => text(n, 'code', k)).join('\n\n');
+  // C++ (the Code tab's C++ is what the headers should contain)
+  w(path.join(C, 'cpp', unit + '.hpp'), `${CPP_PRELUDE}\nnamespace ${mod(unit)} {\n\n${get('cpp')}\n\n} // namespace ${mod(unit)}`);
   // C#
   let cs = get('cs');
   if (!/^\s*namespace\s/m.test(cs)) cs = `using System.Runtime.InteropServices;\nnamespace Site.${mod(unit)};\n\n` + cs;
