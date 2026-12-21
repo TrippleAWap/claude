@@ -86,6 +86,10 @@ In the `<script>`:
     Leave it out when there are no real bytes; the Hex tab then disappears.
   - Offsets, the C++, C#, Rust, Go, JS, C, ImHex, 010 and Kaitai output are all
     generated from these entries.
+    They follow SKILL.md: a fixed struct with `example` bytes gets the `bit_cast` check in
+    its C++, the C export is the C core with `_Static_assert`s, and a big-endian enum
+    member is the raw integer in the overlay languages (C++, C#, Rust, Go) while ImHex and
+    Kaitai, which decode byte order themselves, keep the enum.
 - `SITE`: name, version, tag, subtitle, the compilers the headers were checked with, and
   the overview lead. The overview's cards and counts are generated from `TYPES` and `PAGES`.
 - `PAGES`: one entry per HTTP endpoint, WebSocket channel or state machine, keyed by its

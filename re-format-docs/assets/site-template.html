@@ -398,7 +398,7 @@ const TYPES = {
   facts:[['Size','0x08 (fixed)'],['Byte order','LE, opcode BE'],['Present since','1.0'],['Fields','3 of 3 confirmed'],['Checked against','23 captures']],
   fields:[
    {n:'length', t:P('u16'), off:0, d:'Whole packet length including this header', src:'ws_*.bin'},
-   {n:'opcode', t:{k:'enum',name:'Opcode',base:'u16',be:true}, off:2, d:'Big-endian. See <a href="#/Opcode">Opcode</a>', src:'+0x31C0'},
+   {n:'opcode', t:{k:'enum',name:'Opcode',base:'u16',be:true}, off:2, d:'Message type, big-endian: see <a href="#/Opcode">Opcode</a>', src:'+0x31C0'},
    {n:'seq', t:P('u32'), off:4, d:'Per-direction counter, starts at 1 after the socket opens', src:'ws_*.bin'},
   ],
   example:{file:'captures/ws_07.bin frame 5', by:'tools/kdump.py', hex:'32 00 01 01 07 00 00 00', ranges:{length:[0,2],opcode:[2,2],seq:[4,4]}, values:{length:'50',opcode:'0x0101 Login',seq:'7'}},
@@ -628,24 +628,45 @@ const KS={u8:'u1',u16:'u2',u32:'u4',u64:'u8',i16:'s2'};
 const snake=s=>s.replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase();
 const pascal=s=>s.split('_').map(w=>w[0].toUpperCase()+w.slice(1)).join('');
 const pad=(s,n)=>s+' '.repeat(Math.max(1,n-s.length));
+// Overlay structs (C++, C#, Rust, Go) hold raw file bytes, so a big-endian enum member is the
+// enum's raw integer there: its value only matches the enum after a byte swap.
+const rawBE=f=>f.t.k==='enum'&&f.t.be?{...f,t:{k:'p',t:f.t.base,be:true,enumName:f.t.name}}:f;
 const cmt=f=>{const st=f.st==='unc'?'[uncertain] ':f.st==='todo'?'TODO ':'';const plain=(f.d||'').replace(/<[^>]+>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>');return st+plain};
 
 function genCpp(name,ty){
  if(ty.kind!=='struct')return genEnum('cpp',name,ty);
- const L=[];const fixed=allFixed(ty);const lay=layout(ty);
+ const L=[];const fixed=allFixed(ty);const lay=layout(ty).map(rawBE);
  L.push(`// ${ty.sources[0][0]}`);
  if(fixed)L.push('#pragma pack(push, 1)');
  L.push(`struct ${name} {${' '.repeat(Math.max(1,46-name.length-9))}// ${fixed?hex(ty.size)+' bytes':'variable size; read in order'}`);
  const w=Math.max(...lay.map(f=>cppT(f.t).length))+1;
  for(const f of lay){
   const decl=f.t.k==='arr'?`${pad(cppT(f.t),w)}${f.n}[${f.t.len}];`:`${pad(cppT(f.t),w)}${f.n};`;
-  const enc=encoding(f.t);let c=(f.off!=null?hex(f.off)+' ':'')+[enc,cmt(f)].filter(Boolean).join('; ');
+  const enc=encoding(f.t);let c=(f.off!=null?hex(f.off)+' ':'')+[f.t.enumName,enc,cmt(f)].filter(Boolean).join('; ');
   if(f.t.be)c+=' (BE)';
   L.push(`    ${pad(decl,40)}// ${c}`);
  }
  L.push('};');
  if(fixed){L.push('#pragma pack(pop)');L.push(`static_assert(sizeof(${name}) == ${hex(ty.size)});`);for(const f of lay.slice(1))L.push(`static_assert(offsetof(${name}, ${f.n}) == ${hex(f.off)});`)}
+ if(fixed&&ty.example&&ty.example.hex)L.push('',...cppExample(name,ty,lay));
  return L.join('\n');
+}
+// The Hex tab's real bytes, checked at compile time: bit_cast them into the struct and
+// assert each documented value. Fixed-size structs only; assumes a little-endian host.
+function docNum(d){const t=String(d).split(/\s|→|\(/)[0];return /^(0x[0-9a-f]+|-?\d+)$/i.test(t)?BigInt(t):null}
+function cppExample(name,ty,lay){
+ const B=ty.example.hex.trim().split(/\s+/),ns=snake(name)+'_example';
+ const L=[`namespace ${ns} { // ${ty.example.file}; little-endian host`,`constexpr std::array<std::uint8_t, ${hex(B.length)}> bytes{${B.map(b=>'0x'+b.toUpperCase()).join(', ')}};`,`constexpr auto v = std::bit_cast<${name}>(bytes);`];
+ for(const f of lay){const d=ty.example.values[f.n];const n=d==null?null:docNum(d);if(n==null)continue;const x=f.t;
+  const sz=tsize(x),u=n>0x7fffffffn?(sz===8?'ull':'u'):'';
+  const raw=x.be?BigInt('0x'+n.toString(16).padStart(sz*2,'0').match(/../g).reverse().join('')):n;
+  const rawS=x.be?hex(Number(raw),sz*2):String(raw)+u;
+  if(x.k==='enum'){const ev=!x.be&&TYPES[x.name].values.find(v=>BigInt(v.v)===n);
+   L.push(ev?`static_assert(v.${f.n} == ${x.name}::${ev.n});`:`static_assert(static_cast<${CPP[x.base]}>(v.${f.n}) == ${rawS});${x.be?` // BE: decoded ${hex(Number(n),sz*2)}`:''}`)}
+  else if(x.k==='p'||x.k==='flags'){const em=x.enumName&&TYPES[x.enumName].values.find(v=>BigInt(v.v)===n);
+   L.push(`static_assert(v.${f.n} == ${rawS});${x.be?` // BE: decoded ${hex(Number(n),sz*2)}${em?` ${x.enumName}::${em.n}`:''}`:''}`)}
+ }
+ L.push(`} // namespace ${ns}`);return L;
 }
 function cppT(t){if(t.k==='p')return CPP[t.t];if(t.k==='enum'||t.k==='flags')return t.k==='flags'?CPP[t.base]:t.name;if(t.k==='arr')return CPP[t.of];if(t.k==='str')return 'std::string';if(t.k==='vec')return `std::vector<${t.of}>`;if(t.k==='opt')return `std::optional<${CPP[t.of]}>`}
 
@@ -653,31 +674,31 @@ function genC(name,ty){
  if(ty.kind!=='struct')return genEnum('c',name,ty);
  const lay=layout(ty);const fx=lay.filter(f=>isFixed(f.t)&&f.size!=null);const rest=lay.filter(f=>!fx.includes(f));
  const sz=fx.reduce((a,f)=>a+f.size,0);const nm=rest.length?name+'Fixed':name;
- const L=['#include <stdint.h>','#pragma pack(push, 1)','',`typedef struct ${nm} {${' '.repeat(Math.max(1,28-nm.length))}/* ${hex(sz)} bytes */`];
+ const L=['#include <stddef.h>','#include <stdint.h>','#pragma pack(push, 1)','',`typedef struct ${nm} {${' '.repeat(Math.max(1,28-nm.length))}/* ${hex(sz)} bytes */`];
  for(const f of fx){const t=f.t.k==='arr'?CT[f.t.of]:f.t.k==='enum'||f.t.k==='flags'?CT[f.t.base]:CT[f.t.t];const d=f.t.k==='arr'?`${f.n}[${f.t.len}];`:`${f.n};`;
   L.push(`    ${pad(t,9)}${pad(d,18)}/* ${hex(f.off)}${f.t.k==='enum'||f.t.k==='flags'?' '+f.t.name:''}${f.t.be?' BE':''} */`)}
- L.push(`} ${nm};`,'','#pragma pack(pop)');
+ L.push(`} ${nm};`,'','#pragma pack(pop)','','#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L',`_Static_assert(sizeof(${nm}) == ${hex(sz)}, "${nm} size");`,...fx.slice(1).map(f=>`_Static_assert(offsetof(${nm}, ${f.n}) == ${hex(f.off)}, "${nm}.${f.n}");`),'#endif');
  return {code:L.join('\n'),note:rest.length?`C has no variable-length members, so this covers the fixed ${hex(sz)} bytes. Variable members (${rest.map(f=>f.n).join(', ')}) are in the C++ view.`:''};
 }
 function genCs(name,ty){
  if(ty.kind!=='struct')return genEnum('cs',name,ty);
- const lay=layout(ty);const L=[];const fixed=allFixed(ty);
+ const lay=layout(ty).map(rawBE);const L=[];const fixed=allFixed(ty);
  const t=f=>{const x=f.t;if(x.k==='p')return CS[x.t];if(x.k==='enum'||x.k==='flags')return x.name;if(x.k==='arr')return 'fixed byte';if(x.k==='str')return 'string';if(x.k==='vec')return `List<${x.of}>`;if(x.k==='opt')return CS[x.of]+'?'};
  if(fixed){L.push('[StructLayout(LayoutKind.Sequential, Pack = 1)]',`public ${lay.some(f=>f.t.k==='arr')?'unsafe ':''}struct ${name}${' '.repeat(Math.max(1,34-name.length))}// ${hex(ty.size)} bytes`,'{')}
  else L.push(`public sealed class ${name}`,'{');
  for(const f of lay){const ty_=t(f);const nm=pascal(f.n)+(f.t.k==='arr'&&fixed?`[${f.t.len}]`:'');let init=f.t.k==='str'?' = ""':f.t.k==='vec'?' = new()':f.t.k==='arr'&&!fixed?` = new byte[${f.t.len}]`:'';
   const tt=f.t.k==='arr'&&!fixed?'byte[]':ty_;
-  const c=[f.off!=null&&fixed?hex(f.off):'',f.t.k==='opt'?'only if '+condStr(f.t.cond,'cs'):encoding(f.t),f.st==='unc'?'uncertain':''].filter(Boolean).join('; ');
+  const c=[f.off!=null&&fixed?hex(f.off):'',f.t.enumName||'',f.t.k==='opt'?'only if '+condStr(f.t.cond,'cs'):encoding(f.t),f.t.be?'big-endian':'',f.st==='unc'?'uncertain':''].filter(Boolean).join('; ');
   L.push(`    ${pad('public '+pad(tt,12)+nm+init+';',42)}${c?'// '+c:''}`)}
  L.push('}');return L.join('\n');
 }
 function genRust(name,ty){
  if(ty.kind!=='struct')return genEnum('rust',name,ty);
- const lay=layout(ty);const fixed=allFixed(ty);const L=[];
+ const lay=layout(ty).map(rawBE);const fixed=allFixed(ty);const L=[];
  const t=x=>{if(x.k==='p')return RS[x.t];if(x.k==='enum'||x.k==='flags')return x.k==='flags'?RS[x.base]:x.name;if(x.k==='arr')return `[${RS[x.of]}; ${x.len}]`;if(x.k==='str')return 'String';if(x.k==='vec')return `Vec<${x.of}>`;if(x.k==='opt')return `Option<${RS[x.of]}>`};
  if(fixed)L.push('#[repr(C, packed)]','#[derive(Clone, Copy, Debug)]');else L.push('#[derive(Debug)]');
  L.push(`pub struct ${name} {`);
- for(const f of lay){const c=[f.off!=null&&fixed?hex(f.off):'',f.t.k==='opt'?'only if '+condStr(f.t.cond,'rust'):encoding(f.t),f.t.be?'big-endian':'',f.st==='unc'?'uncertain':''].filter(Boolean).join('; ');L.push(`    ${pad(`pub ${f.n}: ${t(f.t)},`,34)}${c?'// '+c:''}`)}
+ for(const f of lay){const c=[f.off!=null&&fixed?hex(f.off):'',f.t.enumName||'',f.t.k==='opt'?'only if '+condStr(f.t.cond,'rust'):encoding(f.t),f.t.be?'big-endian':'',f.st==='unc'?'uncertain':''].filter(Boolean).join('; ');L.push(`    ${pad(`pub ${f.n}: ${t(f.t)},`,34)}${c?'// '+c:''}`)}
  L.push('}');
  if(fixed)L.push(`const _: () = assert!(core::mem::size_of::<${name}>() == ${hex(ty.size)});`);
  return L.join('\n');
@@ -780,14 +801,14 @@ const DV={u8:'Uint8',u16:'Uint16',u32:'Uint32',u64:'BigUint64',i16:'Int16'};
 function alignRuns(rows){const out=[];let i=0;while(i<rows.length){if(!rows[i][1]){out.push(rows[i][0]);i++;continue}let j=i;while(j<rows.length&&rows[j][1])j++;const w=Math.max(...rows.slice(i,j).map(r=>r[0].length));for(let k=i;k<j;k++)out.push(rows[k][0].padEnd(w)+' // '+rows[k][1]);i=j}return out}
 function genGo(name,ty){
  if(ty.kind!=='struct')return genEnum('go',name,ty);
- const lay=layout(ty);const fixed=allFixed(ty);
+ const lay=layout(ty).map(rawBE);const fixed=allFixed(ty);
  const t=x=>x.k==='p'?GO[x.t]:x.k==='enum'||x.k==='flags'?x.name:x.k==='arr'?`[${x.len}]${GO[x.of]}`:x.k==='str'?'string':x.k==='vec'?`[]${x.of}`:`*${GO[x.of]}`;
  const L=[`// ${ty.sources[0][0]}`];
  if(fixed)L.push(`// ${hex(ty.size)} bytes. Read with binary.Read(r, binary.LittleEndian, &v)${lay.some(f=>f.t.be)?'; swap fields marked big-endian afterwards (bits.ReverseBytes16)':''}.`);
  else L.push('// Variable size: read the members in order.');
  L.push(`type ${name} struct {`);
  const nw=Math.max(...lay.map(f=>pascal(f.n).length))+1;
- L.push(...alignRuns(lay.map(f=>[`\t${pad(pascal(f.n),nw)}${t(f.t)}`,[f.off!=null&&fixed?hex(f.off):'',f.t.k==='opt'?'only if '+condStr(f.t.cond,'go'):encoding(f.t),f.t.be?'big-endian':'',f.st==='unc'?'[uncertain]':''].filter(Boolean).join('; ')])));
+ L.push(...alignRuns(lay.map(f=>[`\t${pad(pascal(f.n),nw)}${t(f.t)}`,[f.off!=null&&fixed?hex(f.off):'',f.t.enumName||'',f.t.k==='opt'?'only if '+condStr(f.t.cond,'go'):encoding(f.t),f.t.be?'big-endian':'',f.st==='unc'?'[uncertain]':''].filter(Boolean).join('; ')])));
  L.push('}');return L.join('\n');
 }
 function jsT(x){if(x.k==='p')return x.t==='u64'?'bigint':'number';if(x.k==='enum'||x.k==='flags')return 'number';if(x.k==='arr')return x.of==='char'?'string':'Uint8Array';if(x.k==='str')return 'string';if(x.k==='vec')return `${x.of}[]`;if(x.k==='opt')return x.of==='u64'?'bigint':'number'}

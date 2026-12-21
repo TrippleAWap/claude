@@ -66,7 +66,7 @@ const typeOrder = (() => {
   return done;
 })();
 const units = [['types', typeOrder], ...Object.keys(S.PAGES).map(n => [n, [n]])];
-const CPP_PRELUDE = '#pragma once\n#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <optional>\n#include <string>\n#include <variant>\n#include <vector>\n';
+const CPP_PRELUDE = '#pragma once\n#include <array>\n#include <bit>\n#include <cstddef>\n#include <cstdint>\n#include <optional>\n#include <string>\n#include <variant>\n#include <vector>\n';
 const w = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s.endsWith('\n') ? s : s + '\n'); };
 const rsMods = [];
 let rsDeps = '';
