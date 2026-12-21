@@ -342,7 +342,7 @@ const VEC = (of, count) => ({k:'vec', of, count});
 const OPT = (of, cond) => ({k:'opt', of, cond});
 
 const TYPES = {
- Save: {kind:'struct', group:'save', file:'gsav.hpp', line:19, root:'gsav',
+ Save: {kind:'struct', group:'save', file:'gsav.hpp', line:19, root:{id:'gsav', title:'Glimmer save file', ext:'gsav'},
   lead:'Top-level record of a <code>.gsav</code> save file. Read members in order: the first 0x16 bytes are a fixed layout, the rest depends on lengths and flags.',
   facts:[['Size','0x16 + variable'],['Byte order','Little-endian'],['Present since','1.0'],['Fields','11 of 13 confirmed'],['Checked against','14 samples']],
   fields:[
@@ -594,7 +594,7 @@ function layout(ty){ // compute offsets for the leading fixed run
  return ty.fields.map(f=>{const r={...f};if(fixed&&isFixed(f.t)){r.off=off;r.size=tsize(f.t);off+=r.size}else{if(fixed){r.off=off;fixed=false}else r.off=null;r.size=null}return r});
 }
 const allFixed=ty=>ty.fields.every(f=>isFixed(f.t));
-const condStr=(c,lang)=>c.mask!=null?(lang==='cpp'?`flags & ${c.flag}`:lang==='rust'?`flags & HAS_CHECKSUM != 0`:lang==='cs'?`Flags has ${c.flag}`:`(${c.f} & ${hex(c.mask)}) != 0`):`${lang==='cs'?'Version':c.f} ${c.op} ${c.v}`;
+const condStr=(c,lang)=>c.mask!=null?(lang==='cpp'?`${c.f} & ${c.flag}`:lang==='rust'?`${c.f} & ${snake(c.flag).toUpperCase()} != 0`:lang==='cs'?`${pascal(c.f)} has ${c.flag}`:`(${c.f} & ${hex(c.mask)}) != 0`):`${lang==='cs'?pascal(c.f):c.f} ${c.op} ${c.v}`;
 function shortType(t){
  if(t.k==='p')return t.t+(t.be?' BE':'');
  if(t.k==='enum'||t.k==='flags')return t.name+(t.be?' BE':'');
@@ -685,7 +685,6 @@ function genRust(name,ty){
 function genImHex(name,ty){
  if(ty.kind!=='struct')return genEnum('imhex',name,ty);
  const lay=layout(ty);const L=[];
- if(ty.root)L.push('#pragma endian little','#pragma magic [ 47 53 41 56 ] @ 0x00','');
  L.push(`struct ${name} {`);
  for(const f of lay){const x=f.t;const ann=f.st==='unc'?` [[comment("uncertain")]]`:'';
   if(x.k==='p')L.push(`    ${pad((x.be?'be ':'')+IH[x.t],10)}${f.n}${ann};`);
@@ -695,13 +694,45 @@ function genImHex(name,ty){
   else if(x.k==='vec'){L.push(`    ${pad(IH[x.count],10)}${f.n.replace(/s$/,'')}_count;`,`    ${pad(x.of,10)}${f.n}[${f.n.replace(/s$/,'')}_count];`)}
   else if(x.k==='opt')L.push(`    if (${condStr(x.cond,'imhex')}) ${IH[x.of]} ${f.n}${ann};`);
  }
- L.push('};');if(ty.root)L.push('',`${name} ${snake(name)} @ 0x00;`);
+ L.push('};');
+ return L.join('\n');
+}
+// Export files load on their own: the type, everything it uses (dependencies first), and a
+// placement or top-level entry that parses the type at offset 0.
+function deps(name,seen=new Set(),out=[]){
+ if(seen.has(name))return out;seen.add(name);const ty=TYPES[name];
+ for(const f of ty.fields||[]){const r=f.t.name||f.t.of;if(TYPES[r])deps(r,seen,out)}
+ out.push(name);return out;
+}
+const magicOf=ty=>(ty.fields||[]).find(f=>f.magic);
+const magicHex=m=>[...m].map(c=>c.charCodeAt(0).toString(16).toUpperCase().padStart(2,'0')).join(' ');
+function fileImHex(name,ty){
+ if(ty.kind!=='struct')return genEnum('imhex',name,ty);
+ const m=ty.root&&magicOf(ty);const L=['#pragma endian '+(ty.be?'big':'little')];
+ if(m)L.push(`#pragma magic [ ${magicHex(m.magic)} ] @ 0x00`);
+ return [L.join('\n'),...deps(name).map(d=>genImHex(d,TYPES[d])),`${name} ${snake(name)} @ 0x00;`].join('\n\n');
+}
+function fileBt(name,ty){
+ if(ty.kind!=='struct')return genEnum('bt',name,ty);
+ const m=ty.root&&magicOf(ty);const H=[];
+ if(ty.root)H.push('//------------------------------------------------','//--- 010 Editor Binary Template',`//      File: ${ty.root.id}.bt     Purpose: ${ty.root.title}`,`//   ID Bytes: ${m?magicHex(m.magic):''}   File Mask: *.${ty.root.ext}`,'//------------------------------------------------');
+ H.push(ty.be?'BigEndian();':'LittleEndian();');
+ return [H.join('\n'),...deps(name).map(d=>genBt(d,TYPES[d])),`${name.toUpperCase()} ${snake(name)};`].join('\n\n');
+}
+function fileKsy(name,ty){
+ if(ty.kind==='enum')return ['meta:',`  id: ${snake(name)}`,'enums:',`  ${snake(name)}:`,...ty.values.map(v=>`    ${v.v}: ${snake(v.n)}`)].join('\n');
+ if(ty.kind==='flags')return ['meta:',`  id: ${snake(name)}`,'seq:','  - id: value',`    type: ${KS[ty.base]}${ty.be?'be':''}`,'instances:',...ty.values.flatMap(v=>[`  ${snake(v.n)}:`,`    value: (value & ${hex(v.v)}) != 0`])].join('\n');
+ const D=deps(name),L=['meta:',`  id: ${ty.root?ty.root.id:snake(name)}`];
+ if(ty.root)L.push(`  title: ${ty.root.title}`,`  file-extension: ${ty.root.ext}`);
+ L.push(`  endian: ${ty.be?'be':'le'}`,ksyBody(ty,''));
+ const st=D.filter(d=>d!==name&&TYPES[d].kind==='struct'),en=D.filter(d=>TYPES[d].kind==='enum');
+ if(st.length)L.push('types:',...st.map(d=>`  ${snake(d)}:\n`+ksyBody(TYPES[d],'    ')));
+ if(en.length)L.push('enums:',...en.map(d=>`  ${snake(d)}:\n`+TYPES[d].values.map(v=>`    ${v.v}: ${snake(v.n)}`).join('\n')));
  return L.join('\n');
 }
 function genBt(name,ty){
  if(ty.kind!=='struct')return genEnum('bt',name,ty);
  const lay=layout(ty);const L=[];
- if(ty.root)L.push('//------------------------------------------------','//--- 010 Editor Binary Template','//      File: gsav.bt     Purpose: glimmer save (.gsav)','//   ID Bytes: 47 53 41 56   File Mask: *.gsav','//------------------------------------------------','LittleEndian();','');
  L.push('typedef struct {');
  for(const f of lay){const x=f.t;const ann=f.st==='unc'?' <comment="uncertain">':'';
   if(x.k==='p'||x.k==='enum'||x.k==='flags'){const tt=x.k==='p'?BT[x.t]:x.k==='flags'?BT[x.base]:x.name.toUpperCase();if(x.be)L.push('    BigEndian();');L.push(`    ${pad(tt,8)}${f.n}${x.k==='flags'?' <format=hex>':''}${ann};`);if(x.be)L.push('    LittleEndian();')}
@@ -710,23 +741,23 @@ function genBt(name,ty){
   else if(x.k==='vec')L.push(`    ${pad(BT[x.count],8)}${f.n.replace(/s$/,'')}_count;`,`    ${pad(x.of.toUpperCase(),8)}${f.n}[${f.n.replace(/s$/,'')}_count];`);
   else if(x.k==='opt')L.push(`    if (${condStr(x.cond,'bt')}) ${BT[x.of]} ${f.n}${ann};`);
  }
- L.push(`} ${name.toUpperCase()};`);if(ty.root)L.push('',`${name.toUpperCase()} ${snake(name)};`);
+ L.push(`} ${name.toUpperCase()};`);
  return L.join('\n');
 }
-function genKsy(name,ty){
- if(ty.kind!=='struct')return genEnum('ksy',name,ty);
- const lay=layout(ty);const L=[];let ind='';
- if(ty.root){L.push('meta:',`  id: ${ty.root}`,'  title: Glimmer save file',`  file-extension: ${ty.root}`,'  endian: le','seq:')}
- else{L.push('types:',`  ${snake(name)}:`,'    seq:');ind='    '}
+// seq (and flag instances) of one Kaitai type, indented by ind
+function ksyBody(ty,ind){
+ const lay=layout(ty);const L=[`${ind}seq:`],I=[];
  for(const f of lay){const x=f.t;const c=f.st==='unc'?'   # uncertain':'';
   if(f.magic){L.push(`${ind}  - id: ${f.n}`,`${ind}    contents: ${f.magic}`);continue}
-  if(x.k==='p')L.push(`${ind}  - id: ${f.n}`,`${ind}    type: ${KS[x.t]}${c}`);
-  else if(x.k==='enum'||x.k==='flags')L.push(`${ind}  - id: ${f.n}`,`${ind}    type: ${KS[x.base]}${x.be?'be':''}`,...(x.k==='enum'?[`${ind}    enum: ${snake(x.name)}`]:[]));
-  else if(x.k==='arr')L.push(`${ind}  - id: ${f.n}`,`${ind}    size: ${x.len}`);
-  else if(x.k==='str')L.push(`${ind}  - id: len_${f.n}`,`${ind}    type: ${KS[x.len]}`,`${ind}  - id: ${f.n}`,`${ind}    type: str`,`${ind}    size: len_${f.n}`,`${ind}    encoding: UTF-8`);
-  else if(x.k==='vec')L.push(`${ind}  - id: num_${f.n}`,`${ind}    type: ${KS[x.count]}`,`${ind}  - id: ${f.n}`,`${ind}    type: ${snake(x.of)}`,`${ind}    repeat: expr`,`${ind}    repeat-expr: num_${f.n}`);
+  if(x.k==='p')L.push(`${ind}  - id: ${f.n}`,`${ind}    type: ${KS[x.t]}${x.be?'be':''}${c}`);
+  else if(x.k==='enum'||x.k==='flags'){L.push(`${ind}  - id: ${f.n}`,`${ind}    type: ${KS[x.base]}${x.be?'be':''}${c}`,...(x.k==='enum'?[`${ind}    enum: ${snake(x.name)}`]:[]));
+   if(x.k==='flags')for(const v of TYPES[x.name].values)I.push(`${ind}  ${f.n}_${snake(v.n)}:`,`${ind}    value: (${f.n} & ${hex(v.v)}) != 0`)}
+  else if(x.k==='arr')L.push(`${ind}  - id: ${f.n}`,...(x.of==='char'?[`${ind}    type: str`,`${ind}    encoding: ASCII`]:[]),`${ind}    size: ${x.len}${c}`);
+  else if(x.k==='str')L.push(`${ind}  - id: len_${f.n}`,`${ind}    type: ${KS[x.len]}`,`${ind}  - id: ${f.n}`,`${ind}    type: str`,`${ind}    size: len_${f.n}`,`${ind}    encoding: UTF-8${c}`);
+  else if(x.k==='vec')L.push(`${ind}  - id: num_${f.n}`,`${ind}    type: ${KS[x.count]}`,`${ind}  - id: ${f.n}`,`${ind}    type: ${TYPES[x.of]?snake(x.of):KS[x.of]}`,`${ind}    repeat: expr`,`${ind}    repeat-expr: num_${f.n}${c}`);
   else if(x.k==='opt')L.push(`${ind}  - id: ${f.n}`,`${ind}    type: ${KS[x.of]}`,`${ind}    if: ${condStr(x.cond,'ksy')}${c}`);
  }
+ if(I.length)L.push(`${ind}instances:`,...I);
  return L.join('\n');
 }
 function genEnum(lang,name,ty){
@@ -740,7 +771,6 @@ function genEnum(lang,name,ty){
  if(lang==='bt')return [`typedef enum <${BT[B]}> {`,...V.map(v=>`    ${pad(v.n,w)}= ${hv(v)},`).map((l,i,a)=>i===a.length-1?l.replace(/,$/,''):l),`} ${name.toUpperCase()};`].join('\n');
  if(lang==='go')return [`// ${ty.sources[0][0]}${ty.be?' (stored big-endian)':''}`,flags?'// Bit mask: test with v&Mask != 0.':null,`type ${name} ${GO[B]}`,'','const (',...V.map(v=>`\t${pad(name+v.n,w+name.length)}${name} = ${hv(v)}${st(v)}`),')'].filter(x=>x!=null).join('\n');
  if(lang==='js')return [`// ${ty.sources[0][0]}${ty.be?' (stored big-endian)':''}`,flags?'// Bit mask: test with (v & Mask) !== 0.':null,`export const ${name} = Object.freeze({`,...V.map(v=>`  ${pad(v.n+':',w+1)} ${hv(v)},${st(v)}`),'});'].filter(x=>x!=null).join('\n');
- if(lang==='ksy')return flags?['# bit mask, read as u1 and test with &',...V.map(v=>`# ${hv(v)}  ${snake(v.n)}`)].join('\n'):['enums:',`  ${snake(name)}:`,...V.map(v=>`    ${v.v}: ${snake(v.n)}`)].join('\n');
 }
 
 /* Go / JS generators, plus Code-tab sources for the WebSocket and state-machine pages */
@@ -849,7 +879,7 @@ function pager(name){const i=ORDER.indexOf(name);const p=ORDER[i-1],n=ORDER[i+1]
 // Every page: its own views, then Code (same languages everywhere, choice remembered) and Export (tool and spec formats).
 const CODE_LANGS=[['cpp','C++','hpp'],['cs','C#','cs'],['rust','Rust','rs'],['go','Go','go'],['js','JS','mjs']];
 const EXPORTS={type:[['c','C header','h'],['imhex','ImHex','hexpat'],['bt','010 Editor','bt'],['ksy','Kaitai','ksy']],http:[['openapi','OpenAPI','yaml'],['curl','curl','sh']],ws:[['asyncapi','AsyncAPI','yaml']],sm:[['mermaid','Mermaid','mmd']]};
-const GEN={cpp:genCpp,c:genC,cs:genCs,rust:genRust,go:genGo,js:genJs,imhex:genImHex,bt:genBt,ksy:genKsy};
+const GEN={cpp:genCpp,c:genC,cs:genCs,rust:genRust,go:genGo,js:genJs,imhex:fileImHex,bt:fileBt,ksy:fileKsy};
 let LANG='cpp';try{LANG=localStorage.getItem('gf-lang')||'cpp'}catch(e){}
 const CE=[['code','Code'],['export','Export']];
 function pickSub(mode,sub,items){
@@ -905,7 +935,7 @@ function typePage(name,view,sub){
   body=`<div class="hexv">${x}<div>${d}</div></div><div class="foot"><span>${ex.file} · ${H.length} bytes</span><span>Decoded by ${ex.by}</span><span class="r">Hover a byte or a row; click to pin</span></div>`;
  }else{
   const selF=state.sel;const base=ty.file.replace('.hpp','');
-  const r=srcView(name,view,sub,view==='code'?CODE_LANGS:EXPORTS.type,k=>GEN[k](name,ty),(k,ext)=>k==='cs'?pascal(base)+'.cs':base+'.'+ext,
+  const r=srcView(name,view,sub,view==='code'?CODE_LANGS:EXPORTS.type,k=>GEN[k](name,ty),(k,ext)=>view==='export'&&k!=='c'?(ty.root?ty.root.id:snake(name))+'.'+ext:k==='cs'?pascal(base)+'.cs':base+'.'+ext,
    selF?(line=>new RegExp('\\b'+selF+'\\b|\\b'+pascal(selF)+'\\b').test(line)):null);
   body=r.body;note=r.note;
  }
@@ -1117,7 +1147,7 @@ function genWs(p,lang){
  if(lang==='go')return [...head,`type ${p.opEnum} ${GO[B]}`,'','const (',...alignRuns(O.map(o=>[`\t${pad(p.opEnum+o.n,w+p.opEnum.length)}${p.opEnum} = ${opHex(p,o.op)}`,msgCmt(o)])),')'].join('\n');
  if(lang==='js')return [...head,`export const ${p.opEnum} = Object.freeze({`,...alignRuns(O.map(o=>[`  ${pad(o.n+':',w+1)} ${opHex(p,o.op)},`,msgCmt(o)])),'});'].join('\n');
  if(lang==='asyncapi'){
-  const L=['asyncapi: 3.0.0','info:',`  title: ${yq(SITE.name+' '+p.title+' (reverse-engineered)')}`,`  version: ${yq(SITE.version||'1')}`,`  description: ${yq(p.lead.replace(/<[^>]+>/g,''))}`,'servers:','  rt:',`    host: ${p.host}`,`    pathname: ${p.path}`,'    protocol: wss','channels:',`  ${p.opEnum}:`,`    address: ${p.path}`,'    messages:'];
+  const L=['asyncapi: 3.1.0','info:',`  title: ${yq(SITE.name+' '+p.title+' (reverse-engineered)')}`,`  version: ${yq(SITE.version||'1')}`,`  description: ${yq(p.lead.replace(/<[^>]+>/g,''))}`,'servers:','  rt:',`    host: ${p.host}`,`    pathname: ${p.path}`,'    protocol: wss','channels:',`  ${p.opEnum}:`,`    address: ${p.path}`,'    messages:'];
   for(const o of O)L.push(`      ${o.n}:`,`        $ref: "#/components/messages/${o.n}"`);
   L.push('operations:');
   for(const o of O)L.push(`  ${o.dir==='c'?'send':'receive'}${o.n}:`,`    action: ${o.dir==='c'?'send':'receive'}`,'    channel:',`      $ref: "#/channels/${p.opEnum}"`,'    messages:',`      - $ref: "#/channels/${p.opEnum}/messages/${o.n}"`);

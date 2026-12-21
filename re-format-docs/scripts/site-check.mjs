@@ -11,7 +11,9 @@
 //     cs/    dotnet build              rust/  cargo check (--offline if deps are cached)
 //     go/    go vet ./... && go build ./... && gofmt -l .
 //     js/    node --check each file, then import it      c/  clang -x c -fsyntax-only
-//     export/                  ImHex, 010 Editor, Kaitai, OpenAPI, ... (not compiled: load them in the tool)
+//     samples/<Type>.bin/.json the Hex tab's example bytes and documented values
+//     export/<page>.<ext>      ImHex, 010 Editor, Kaitai, OpenAPI, AsyncAPI, Mermaid: one standalone
+//                              file per page (check them with export-check.mjs)
 // All struct/enum pages share one namespace/package/module (they reference each other);
 // each HTTP, WebSocket and state-machine page gets its own.
 import fs from 'node:fs';
@@ -89,12 +91,19 @@ for (const [unit, names] of units) {
   // Exports: the C header compiles; the rest are files for their tools
   const ex = unit === 'types' ? S.EXPORTS.type : S.EXPORTS[S.PAGES[unit].kind];
   for (const [k, , ext] of ex) {
-    const body = names.map(n => text(n, 'export', k)).join('\n\n');
-    w(k === 'c' ? path.join(C, 'c', unit + '.h') : path.join(C, 'export', `${unit}.${ext}`), body);
+    // C headers concatenate into one unit; every other export is one standalone file per page
+    if (k === 'c') w(path.join(C, 'c', unit + '.h'), names.map(n => text(n, 'export', k)).join('\n\n'));
+    else for (const n of names) w(path.join(C, 'export', `${n}.${ext}`), text(n, 'export', k));
   }
 }
 w(path.join(C, 'cs', 'site.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>');
 w(path.join(C, 'rust', 'src', 'lib.rs'), rsMods.map(m => `pub mod ${m};`).join('\n'));
 w(path.join(C, 'rust', 'Cargo.toml'), `[package]\nname = "site_check"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n${rsDeps}`);
 w(path.join(C, 'go', 'go.mod'), 'module sitecheck\n\ngo 1.22');
+// Example bytes from each type's Hex tab, with the documented values, for export-check.mjs
+for (const [n, t] of Object.entries(S.TYPES)) if (t.example?.hex) {
+  fs.mkdirSync(path.join(C, 'samples'), { recursive: true });
+  fs.writeFileSync(path.join(C, 'samples', n + '.bin'), Buffer.from(t.example.hex.replace(/\s+/g, ''), 'hex'));
+  w(path.join(C, 'samples', n + '.json'), JSON.stringify(t.example.values, null, 1));
+}
 console.log(`${items.length} routes -> ${path.join(out, 'sheet.json')}\ncode -> ${C}`);

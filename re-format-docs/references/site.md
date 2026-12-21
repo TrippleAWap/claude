@@ -79,7 +79,9 @@ In the `<script>`:
   - Per field: `n`, `t`, `d` (may contain links), `src` (short evidence), and optionally
     `st:'unc'|'todo'`, `note` (the note number), `ver` and `magic`.
   - Per entry: `kind`, `group`, `file`, `line`, `size` (fixed structs), `base` and `be`
-    (enums), `lead`, `facts`, `notes`, `sources`, `refs`, `history`.
+    (enums), `lead`, `facts`, `notes`, `sources`, `refs`, `history`. The struct a whole
+    file starts with also gets `root:{id, title, ext}`: the Kaitai `meta`, the 010
+    template header, and (with its `magic` field) ImHex's `#pragma magic`.
   - `example` comes from a real sample only: `{file, by, hex, ranges:{field:[start,len]}, values:{field:'decoded'}}`.
     Leave it out when there are no real bytes; the Hex tab then disappears.
   - Offsets, the C++, C#, Rust, Go, JS, C, ImHex, 010 and Kaitai output are all
@@ -143,6 +145,30 @@ In the `<script>`:
    for f in js/*.mjs; do node --check "$f" && node -e "import('./$f')"; done
    clang -x c -std=c11 -fsyntax-only -Wall -Wextra -Werror c/types.h
    ```
-   For each language, say whether it was compiled or not. The files in `code/export/`
-   (ImHex, 010 Editor, Kaitai, OpenAPI, AsyncAPI, Mermaid) only count as checked once
-   they've been loaded in their tool.
+   For each language, say whether it was compiled or not.
+4. Load the Export files in their tools. Every type's ImHex, 010 and Kaitai export is a
+   standalone file (the type, everything it uses, and a placement or `meta`), so each one
+   loads on its own. Install the parsers into a scratch folder, never globally (ask first
+   if installs haven't been allowed):
+   ```
+   npm i --prefix <scratch>/tools kaitai-struct-compiler kaitai-struct js-yaml \
+         @apidevtools/swagger-parser @asyncapi/parser mermaid
+   node <skill-dir>/scripts/export-check.mjs <scratch>/sitecheck --tools <scratch>/tools
+   node <mockup-sheet-dir>/scripts/shoot.mjs --page <scratch>/sitecheck/mermaid-check.html \
+        --out <scratch>/sitecheck/mermaid.png           # exit 2 = a diagram failed
+   ```
+   `export-check` compiles each `.ksy`, and parses each type's Hex-tab bytes with Kaitai and
+   with ImHex's CLI (`imhex --pl format`; set `IMHEX` if it isn't found), comparing every
+   scalar with the documented value. It also validates OpenAPI and AsyncAPI and runs
+   `bash -n` on the curl scripts. It exits 1 on any failure. ImHex itself exits 0 when
+   a pattern fails, so the script treats a missing output file as the failure.
+   It can't check `.bt` files (010 Editor has no free command line) and reports them as
+   unchecked; say so.
+5. Import the C header into Ghidra, when it's installed, to see the layout the
+   decompiler will use:
+   ```
+   analyzeHeadless <proj-dir> p -import <any sample file> -loader BinaryLoader \
+     -processor x86:LE:64:default -noanalysis -scriptPath <skill-dir>/scripts/ghidra \
+     -postScript ParseCHeader.java <scratch>/sitecheck/code/c/types.h -deleteProject
+   ```
+   It prints each struct's size and member offsets; they must match the offset comments.
