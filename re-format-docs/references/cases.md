@@ -6,7 +6,9 @@ applies; these add to it.
 - [In-memory layouts](#in-memory-layouts): structs from a running process (pointers, vtables, 32/64-bit)
 - [Unions in fixed layouts](#unions-in-fixed-layouts)
 - [Layouts that change between versions](#layouts-that-change-between-versions)
-- [Opcode-based protocols](#opcode-based-protocols)
+- [Opcode-based protocols](#opcode-based-protocols), including WebSocket channels
+- [HTTP / JSON APIs](#http--json-apis)
+- [State machines](#state-machines)
 - [Checksums, compression, encryption](#checksums-compression-encryption)
 - [Padding between records, varints](#padding-between-records-varints)
 
@@ -196,6 +198,113 @@ struct LoginBody {
 
 A BE opcode in an overlay is stored as a raw integer (not the enum type), since the raw
 value only matches the enum after byte-swapping.
+
+**Channels inside another transport** (WebSocket, a TLS stream, a named pipe): above the
+opcode enum, say how to reach it and how messages are framed, e.g.
+`// wss://<LoginOk.ws_url>, subprotocol "kestrel.v3", binary frames only; one PacketHeader + body per frame.`
+Give each opcode its direction and when it is sent (`// C  every 15 s, empty body`). If the
+client only accepts a message in some states, say which, and point at the state machine
+(see below).
+
+## HTTP / JSON APIs
+
+Write one struct for the request body and one per response shape. Members are the decoded
+JSON values, and each comment starts with the JSON key in quotes. The method, URL, required
+headers and provenance go on the lines above the request struct. A `std::variant` maps
+status codes to response shapes.
+
+```cpp
+// POST https://api.glimmer.example/v2/session
+// Content-Type: application/json; headers: User-Agent "GlimmerClient/<ver> (Windows)",
+// X-Client-Build: <build>. rev glimmer.exe+0x2A10 Http::Login
+struct LoginRequest {                          // JSON body
+    std::string   user;                        // "user": 3-24 chars
+    std::string   password_hash;               // "password_hash": hex SHA-256 of the password, lowercase
+    std::uint32_t build;                       // "build": e.g. 1702
+    std::optional<std::string> device_id;      // "device_id": UUID; [uncertain] absent in 3 of 12 captures
+};
+
+// 200 OK
+struct LoginOk {
+    std::string   token;                       // "token": 64 hex chars
+    std::uint32_t expires_in;                  // "expires_in": seconds, always 3600 seen
+    std::string   ws_url;                      // "ws_url": wss://rt.glimmer.example/kestrel
+    std::string   region;                      // "region": "eu-1", "na-2"
+};
+
+// 401, 426, 429: {"error": <code>, ...}
+struct LoginError {
+    std::string error;                         // "bad_credentials" (401), "outdated_client" (426), "rate_limited" (429)
+    std::optional<std::uint32_t> min_build;    // "min_build": only with outdated_client
+};
+
+using LoginResponse = std::variant<LoginOk, LoginError>;   // by HTTP status: 200 -> LoginOk, else LoginError
+```
+
+- `std::optional` for keys that can be absent. Say whether a key that is present can also
+  be `null`.
+- Use JSON numbers as the narrowest fixed-width type that fits every value seen, and mark
+  it `[uncertain]` if the range is only known from samples.
+- **Evidence**: name the captures (`captures/login_*.har (12)`). Redact tokens, passwords
+  and identifiers in any example, and say that they were redacted.
+- Status codes you've only seen in the binary, never in a capture, get `[uncertain]`.
+
+## State machines
+
+When code switches on a state variable, document the states as an enum, the events as a
+second enum, and the observed transitions as a `constexpr` table. `static_assert`s then
+check the table itself: every state is reachable, and every non-final state can be left.
+
+```cpp
+// rev glimmer.exe+0x31C0 NetClient::OnPacket (switch on state_)
+enum class ConnState : std::uint8_t {
+    Disconnected   = 0,
+    Connecting     = 1,  // WebSocket opening
+    Authenticating = 2,  // Login sent, waiting for LoginResult
+    Lobby          = 3,
+    EnteringZone   = 4,  // EnterZone sent, waiting for ZoneSnapshot
+    InZone         = 5,
+};
+
+enum class ConnEvent : std::uint8_t {
+    SocketOpen, SocketClosed, PingTimeout,     // local events; ping timeout is 45 s
+    LoginSent, LoginOk, LoginFailed,           // LoginResult.status == 0 / != 0
+    EnterZoneSent, ZoneSnapshot, Kick,
+};
+
+struct Transition { ConnState from; ConnEvent on; ConnState to; };
+
+// Observed transitions. Pairs not listed are ignored (default case at +0x31C0).
+inline constexpr std::array<Transition, 4> kTransitions{{
+    {ConnState::Disconnected,   ConnEvent::SocketOpen,  ConnState::Connecting},
+    {ConnState::Connecting,     ConnEvent::LoginSent,   ConnState::Authenticating},
+    {ConnState::Authenticating, ConnEvent::LoginOk,     ConnState::Lobby},
+    {ConnState::Authenticating, ConnEvent::LoginFailed, ConnState::Disconnected},
+    // ... one row per observed transition
+}};
+// TODO: Lobby + Opcode::Unknown0F01 (no state change seen in 2 captures).
+
+constexpr bool reachable(ConnState s) {
+    if (s == ConnState::Disconnected) return true;    // initial state
+    for (const auto& t : kTransitions) if (t.to == s) return true;
+    return false;
+}
+constexpr bool can_leave(ConnState s) {
+    for (const auto& t : kTransitions) if (t.from == s) return true;
+    return false;
+}
+static_assert(reachable(ConnState::Lobby) && can_leave(ConnState::Authenticating) /* ... every state */);
+```
+
+- **Only observed transitions**, each with its evidence (a capture, or the case label in
+  the switch). Say what happens to the pairs that aren't listed: ignored by a default
+  case, an error, or unknown.
+- A pair seen in a capture whose effect is unknown goes in a `TODO` comment, not into the
+  table.
+- Conditions that pick between targets (`status == 0` / `!= 0`) become separate events,
+  named for the condition.
+- Name the initial state in the `reachable` check. If the asserts fail, either the table
+  is missing a transition or the state is dead: find out which, don't delete the assert.
 
 ## Checksums, compression, encryption
 

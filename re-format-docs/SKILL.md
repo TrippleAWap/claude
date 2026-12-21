@@ -1,6 +1,6 @@
 ---
 name: re-format-docs
-description: Use when writing down or changing reverse-engineered knowledge of a binary file format, wire/network protocol, packet, struct, enum, opcode table, flag set, or memory layout (decompiling, reading hex dumps or captures, writing a parser), or when asked to document, audit or clean up RE notes or struct headers. Writes it as a plain, compilable C++ header of complete structs and enum classes: fixed-size layouts packed with offset comments and static_asserts, variable-length data as std::vector/std::string/std::optional members, with encoding, provenance and status notes beside the fields.
+description: Use when writing down or changing reverse-engineered knowledge of a binary file format, wire/network protocol, packet, struct, enum, opcode table, flag set, memory layout, HTTP/JSON API, WebSocket channel or state machine (decompiling, reading hex dumps or captures, writing a parser), or when asked to document, audit or clean up RE notes or struct headers, or to build a documentation website for them. Writes it as a plain, compilable C++ header of complete structs and enum classes: fixed-size layouts packed with offset comments and static_asserts, variable-length data as std::vector/std::string/std::optional members, with encoding, provenance and status notes beside the fields. On request, renders the headers as a single-file docs site with the same page layout everywhere and C++/C#/Rust/Go/JS code views.
 ---
 
 # Reverse-engineered formats as plain C++ headers
@@ -22,8 +22,9 @@ of a fixed layout (Fuchsia's on-disk format headers). The compiler verifies it.
 
 **Special cases** are in `references/cases.md` (next to this file). Read the matching
 section before writing any of these: in-memory layouts (pointers, vtables, 32/64-bit),
-unions, layouts that change between versions, opcode-based protocols, checksums /
-compression / encryption, padding between records, varints.
+unions, layouts that change between versions, opcode-based protocols and WebSocket
+channels, HTTP/JSON APIs, state machines, checksums / compression / encryption, padding
+between records, varints.
 
 ## Where it goes
 
@@ -286,6 +287,16 @@ boundary or anything interesting.
    doesn't rewrite them as paths). If project code includes the header, build the
    project too. Report the command and its exit status.
 
+## Documentation site (on request)
+
+When the user asks for a docs website (or the project already has one), read
+`references/site.md`. It covers the page standard (every page: views, then Code in
+C++ · C# · Rust · Go · JS, then Export for tool formats), how to fill
+`assets/site-template.html` from the headers, and how to check the result with
+`scripts/site-check.mjs`: a headless load of every route plus a compile of every
+language shown. The headers stay the source of truth; the site never says more than
+they do.
+
 ## Red flags — stop and fix
 
 - A field described only in a comment instead of being a member.
@@ -300,3 +311,5 @@ boundary or anything interesting.
 - The same type defined in two headers (include the lower layer instead).
 - Platform-sized or Windows types, flexible or zero-length arrays, anonymous structs,
   C bitfields.
+- A docs-site fact that isn't in a header, or a site code view that wasn't compiled
+  but is reported as checked.
