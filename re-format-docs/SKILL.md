@@ -64,22 +64,24 @@ both values on the field with `[uncertain]` and say which source says which.
 // Sources: src/savefile.py, samples/ (14 files), glimmer.exe 1.7.2 (sha256 3f9a1c...).
 // History: 2026-12-02 checksum confirmed as CRC-32 (zlib); 2026-11-20 created.
 #pragma once
-#include <array>              // <array> and <bit>: only for the example checks
-#include <bit>
-#include <cstddef>
+#include <array>              // include only what the header uses; <array> and <bit>
+#include <bit>                // are for the example checks
+#include <cstddef>            // offsetof
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 #include "container.hpp"      // lower layer, if any
 
 namespace gsav {              // one namespace per format: no name clashes
 
-// enums, then fixed-size structs, then the structs that contain them
+// enums, then fixed-size structs, then the structs that contain them,
+// then the compile-time example checks (see "Example bytes")
 
 } // namespace gsav
 
-// Example ...                // optional, real bytes only (see below)
+// Example: ...               // the comment form; optional, real bytes only
 ```
 
 The block at the top is the same on every header, so a reader (or a script) finds the
@@ -120,7 +122,10 @@ enum class SaveFlags : std::uint8_t {
 ```
 
 - Always `enum class Name : <fixed-width type>`.
-- **Value enums** are used as the member's type (`ItemKind kind;`).
+- **Value enums** are used as the member's type (`ItemKind kind;`). Exception: a
+  multi-byte **BE** enum in a fixed struct is stored as its raw integer
+  (`std::uint16_t opcode; // 0x02 BE Opcode`), because the raw value only matches the
+  enum after byte-swapping.
 - **Bit masks** get mask values, the words "Bit mask" above, and the member that holds
   them stays a raw integer naming the enum in its comment (`std::uint8_t flags; // SaveFlags`),
   because combined bits aren't valid enum values.
@@ -161,7 +166,10 @@ static_assert(offsetof(Item, item_id)  == 0x02);
 - **Big-endian fields hold raw file bytes.** On a little-endian machine a `BE` member
   must be byte-swapped after reading (`std::byteswap`, C++23, or by hand). Mark every
   BE member `BE` in its comment, even when the whole file is big-endian, so nobody
-  uses the raw value by mistake.
+  uses the raw value by mistake. `std::byteswap` takes integers only, so a BE enum or
+  float is stored as the raw integer of its size and converted after the swap:
+  `std::uint32_t speed; // 0x08 BE float`, read as
+  `std::bit_cast<float>(std::byteswap(h.speed))`.
 - **Read with `memcpy`, not casts, and never take a pointer or reference to a packed
   member**: misaligned access faults on some CPUs (ARM firmware, older MIPS).
 - **Naming unknown bytes:** `unk_<hexoffset>` (`unk_1C`) when the purpose is unknown,
@@ -268,8 +276,8 @@ Per-field status goes in the field's comment:
 Evidence tags say how much backs a field when it matters (an `[uncertain]` field, a
 surprising meaning, anything someone might want to re-check):
 
-- `[seen:N]`: observed with this meaning in N samples or captures
-  (`scripts/sample-check.mjs` counts them). `[seen:2]` and `[seen:400]` read very
+- `[seen:N]`: observed with this meaning in N samples or captures, counting files, not
+  list elements (the `seen` column of `scripts/sample-check.mjs`). `[seen:2]` and `[seen:400]` read very
   differently, so give the number rather than "seen in samples".
 - `[xref glimmer.exe+0x1F40]`: a place in the code that reads or writes it, so the
   claim can be checked in the disassembly. Several are fine.
@@ -278,7 +286,7 @@ surprising meaning, anything someone might want to re-check):
   `NOT a timestamp: decreases between saves 3 and 4`.
 
 ```cpp
-std::uint32_t checksum;   // 0x2C CRC-32 (zlib) of bytes 0x00-0x2B [seen:14] [xref glimmer.exe+0x1F40]
+std::uint32_t checksum;   // CRC-32 (zlib) of all preceding bytes [seen:14] [xref glimmer.exe+0x1F40]
                           // NOT Adler-32: mismatched on all 14 samples
 std::uint8_t  slot;       // 0x07 [uncertain] save slot; 0-3 [seen:14], never checked by code
 ```
@@ -327,7 +335,9 @@ _Static_assert(offsetof(Item, item_id) == 0x02, "Item.item_id");
 
 - Members whose C++ type is an enum are the enum's fixed-width integer in C (a C enum's
   size is up to the compiler), naming the enum in the comment. Enum constants are
-  prefixed with the enum's name in caps, since C has no scopes.
+  prefixed with the enum's name in caps, since C has no scopes. C11 enum constants must
+  fit in `int`: when any value of an enum is above 0x7FFFFFFF, write that enum's values
+  as `#define`s with a `u` suffix (`UINT64_C(…)` for 64-bit ones) instead.
 - The offsets and sizes are the C++ header's, asserted again, so if the two drift
   apart one of them fails to compile. Change both in the same edit.
 - Check it like the C++ (`printf '#include "gsav.h"\n' | clang -x c -std=c11 -Wall
@@ -343,8 +353,8 @@ imports into a tool you haven't tried.
 
 ## Example bytes (optional, real only)
 
-When real bytes exist, end the file with one decoded example as a comment, citing where
-the bytes came from. Redact secrets and identifiers. Never make bytes up; a fabricated
+When real bytes exist, end the file (after the namespace closes) with one decoded
+example as a comment, citing where the bytes came from. Redact secrets and identifiers. Never make bytes up; a fabricated
 example is worse than none. You may shorten a long run inside one field (`57 72 … 6E`)
 or skip repeated list elements after the first two (`… 14 more Item`), never a field
 boundary or anything interesting.
@@ -352,15 +362,16 @@ boundary or anything interesting.
 For a **fixed-size struct**, also check the example at compile time: put the real
 bytes in a `constexpr` array, `std::bit_cast` them to the struct, and assert each
 decoded value. A wrong offset, size, type or byte order then fails the compile instead
-of waiting for a reader to notice:
+of waiting for a reader to notice. The check goes *inside* the format's namespace, after
+the struct, so its names resolve:
 
 ```cpp
-namespace packet_header_example { // captures/ws_07.bin frame 5; little-endian host
-constexpr std::array<std::uint8_t, 0x08> bytes{0x32, 0x00, 0x01, 0x02, 0x07, 0x00, 0x00, 0x00};
+namespace packet_header_example { // captures/ws_07.bin frame 6; little-endian host
+constexpr std::array<std::uint8_t, 0x08> bytes{0x10, 0x00, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00};
 constexpr auto v = std::bit_cast<PacketHeader>(bytes);
-static_assert(v.length == 50);
-static_assert(v.opcode == 0x0201); // BE: decoded 0x0102 Opcode::LoginResult
-static_assert(v.seq == 7);
+static_assert(v.length == 16);
+static_assert(v.opcode == 0x0201); // BE: file bytes 01 02, decoded 0x0102 Opcode::LoginResult
+static_assert(v.seq == 3);
 } // namespace packet_header_example
 ```
 
@@ -368,6 +379,8 @@ static_assert(v.seq == 7);
   value, with the decoded one in the comment.
 - `std::bit_cast` is C++20 and needs a trivially copyable struct: fine for fixed
   layouts, impossible for structs with containers. Those keep the comment example only.
+- A record with a `union` can't be `bit_cast` in a constant expression either: check the
+  body struct the tag selects on its own bytes, and show the whole record as a comment.
 - The asserts assume a little-endian host, like every x86 and ARM desktop.
 
 For any struct, the comment form:
@@ -379,7 +392,7 @@ For any struct, the comment form:
 //   06  09                       flags         Hardcore | HasChecksum
 //   16  04 57 72 65 6E           name          "Wren"
 //   1B  02 00 01 01 02 01 …      items         2: Weapon x1 id 258, Potion x5 id 769
-//   2D  2D 4F 88 6A              checksum      0x6A884F2D
+//   2D  F4 A7 44 9A              checksum      0x9A44A7F4
 ```
 
 ## Workflow
@@ -396,12 +409,15 @@ For any struct, the comment form:
    ```
    It needs the layout as a Kaitai `.ksy` (the docs site's export, or translated from
    the header) and, in a scratch folder, `npm i --prefix <scratch>/tools
-   kaitai-struct-compiler kaitai-struct js-yaml`. It reports over-reads, bytes left over
-   after the layout ends, enum values the header doesn't list and flag bits outside the
-   known mask; each one is a gap in the header. Its table gives the `[seen:N]` counts and
-   the fields that never changed across samples: name those `reserved`, document the
-   constant, or say why not. `--type <name> --at <offset>` checks one record inside a
-   bigger file.
+   kaitai-struct-compiler kaitai-struct js-yaml`. It reports over-reads, bytes no field
+   covers (after the layout ends, or gaps between regions reached through offsets), enum
+   values the header doesn't list and flag bits outside the known mask; each one is a gap
+   in the header, and any of them makes it exit 1. Its table gives, per field, the
+   `[seen:N]` count (samples), how many values that was in total and how many were
+   distinct. A field that never changed across samples is a constant to document,
+   `reserved` (if code ignores it), or a sign the samples are too alike: say which.
+   `--type <name> --at <offset>` (decimal or `0x` hex) checks one record inside a bigger
+   file.
 5. Compile every header you touched, through a one-line include so the check is
    strict (any warning fails):
    ```
@@ -435,7 +451,8 @@ they do.
 - An enum value the code uses that the header doesn't list.
 - A guess without `[uncertain]` and a reason.
 - An example built from made-up bytes.
-- A fixed struct with real example bytes but no `bit_cast` check.
+- A fixed struct with real example bytes but no `bit_cast` check (records with a union
+  excepted; check their bodies).
 - An RVA without the build it belongs to, or (for functions others will look for)
   without a byte signature.
 - A C core whose offsets aren't asserted, or that wasn't changed with the C++.

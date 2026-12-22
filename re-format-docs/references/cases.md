@@ -117,6 +117,9 @@ If the alternatives have different sizes, the union is as large as the largest; 
 in the comment whether the record really is that large on disk, or whether its size
 depends on the tag (then it's a variable record: use `std::variant` instead).
 
+Compile-time example checks go on the body structs (`MoveBody`), not on the record: a
+union can't be `std::bit_cast` in a constant expression.
+
 ## Layouts that change between versions
 
 - **Fields added at the end** in a later version: `std::optional<T>` with `since <version>`
@@ -191,10 +194,14 @@ static_assert(offsetof(PacketHeader, opcode) == 0x02);
 
 // Opcode::Login, C->S; src/net/login.cpp:88
 struct LoginBody {
-    std::string user;                      // 0x04 u8 byte length, then ASCII
+    std::string user;                      // 0x00 u8 byte length, then ASCII
     std::uint8_t password_hash[20];        // SHA-1 of the UTF-8 password
 };
 ```
+
+**Body offsets start at 0x00 of the body**, not of the packet, so a body reads the same
+whatever header precedes it. If an offset in the binary or a capture counts from the
+packet start, subtract the header size and say so.
 
 A BE opcode in an overlay is stored as a raw integer (not the enum type), since the raw
 value only matches the enum after byte-swapping.
@@ -253,7 +260,8 @@ using LoginResponse = std::variant<LoginOk, LoginError>;   // by HTTP status: 20
 
 When code switches on a state variable, document the states as an enum, the events as a
 second enum, and the observed transitions as a `constexpr` table. `static_assert`s then
-check the table itself: every state is reachable, and every non-final state can be left.
+check the table itself: every state can be reached *from the initial state* by following
+transitions, and every state that isn't final can be left.
 
 ```cpp
 // rev glimmer.exe+0x31C0 NetClient::OnPacket (switch on state_)
@@ -275,27 +283,50 @@ enum class ConnEvent : std::uint8_t {
 struct Transition { ConnState from; ConnEvent on; ConnState to; };
 
 // Observed transitions. Pairs not listed are ignored (default case at +0x31C0).
-inline constexpr std::array<Transition, 4> kTransitions{{
-    {ConnState::Disconnected,   ConnEvent::SocketOpen,  ConnState::Connecting},
-    {ConnState::Connecting,     ConnEvent::LoginSent,   ConnState::Authenticating},
-    {ConnState::Authenticating, ConnEvent::LoginOk,     ConnState::Lobby},
-    {ConnState::Authenticating, ConnEvent::LoginFailed, ConnState::Disconnected},
-    // ... one row per observed transition
+inline constexpr std::array<Transition, 11> kTransitions{{
+    {ConnState::Disconnected,   ConnEvent::SocketOpen,    ConnState::Connecting},
+    {ConnState::Connecting,     ConnEvent::LoginSent,     ConnState::Authenticating},
+    {ConnState::Authenticating, ConnEvent::LoginOk,       ConnState::Lobby},
+    {ConnState::Authenticating, ConnEvent::LoginFailed,   ConnState::Disconnected},
+    {ConnState::Lobby,          ConnEvent::EnterZoneSent, ConnState::EnteringZone},
+    {ConnState::EnteringZone,   ConnEvent::ZoneSnapshot,  ConnState::InZone},
+    {ConnState::InZone,         ConnEvent::EnterZoneSent, ConnState::EnteringZone},
+    {ConnState::Lobby,          ConnEvent::Kick,          ConnState::Disconnected},
+    {ConnState::InZone,         ConnEvent::Kick,          ConnState::Disconnected},
+    {ConnState::InZone,         ConnEvent::PingTimeout,   ConnState::Disconnected},
+    {ConnState::InZone,         ConnEvent::SocketClosed,  ConnState::Disconnected},
 }};
 // TODO: Lobby + Opcode::Unknown0F01 (no state change seen in 2 captures).
 
 constexpr bool reachable(ConnState s) {
-    if (s == ConnState::Disconnected) return true;    // initial state
-    for (const auto& t : kTransitions) if (t.to == s) return true;
+    std::array<ConnState, 6> seen{ConnState::Disconnected};  // initial state; size = number of states
+    std::size_t n = 1;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (seen[i] == s) return true;
+        for (const auto& t : kTransitions) {
+            bool known = t.from != seen[i];
+            for (std::size_t j = 0; j < n && !known; ++j) known = seen[j] == t.to;
+            if (!known) seen[n++] = t.to;
+        }
+    }
     return false;
 }
 constexpr bool can_leave(ConnState s) {
     for (const auto& t : kTransitions) if (t.from == s) return true;
     return false;
 }
-static_assert(reachable(ConnState::Lobby) && can_leave(ConnState::Authenticating) /* ... every state */);
+static_assert(reachable(ConnState::Connecting) && reachable(ConnState::Authenticating) &&
+              reachable(ConnState::Lobby) && reachable(ConnState::EnteringZone) &&
+              reachable(ConnState::InZone));
+static_assert(can_leave(ConnState::Disconnected) && can_leave(ConnState::Connecting) &&
+              can_leave(ConnState::Authenticating) && can_leave(ConnState::Lobby) &&
+              can_leave(ConnState::EnteringZone) && can_leave(ConnState::InZone));
 ```
 
+- **State values are the ones the binary uses.** Give each state its number when you know
+  it; events are usually your own names, so they get no values unless the code has them.
+- **Final states** (a closed handle, "Done") are commented `// final` and left out of the
+  `can_leave` assert. Every other state is in both.
 - **Only observed transitions**, each with its evidence (a capture, or the case label in
   the switch). Say what happens to the pairs that aren't listed: ignored by a default
   case, an error, or unknown.
@@ -303,7 +334,8 @@ static_assert(reachable(ConnState::Lobby) && can_leave(ConnState::Authenticating
   table.
 - Conditions that pick between targets (`status == 0` / `!= 0`) become separate events,
   named for the condition.
-- Name the initial state in the `reachable` check. If the asserts fail, either the table
+- "Some transition leads to it" is not reachability: two states that only lead to each
+  other pass that test. Search from the initial state, as above. If the asserts fail, either the table
   is missing a transition or the state is dead: find out which, don't delete the assert.
 
 ## Checksums, compression, encryption
