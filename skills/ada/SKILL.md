@@ -16,11 +16,13 @@ More detail, read when needed:
 
 ## 1. Find ADA and check the decompiler
 
-Look for `libada_disasm` (`.exe` on Windows) on `PATH`, in `$ADA_CLI`, and in the `build/` folder of any ADA checkout. If there is none, build it (`references/build.md`). Don't update or rebuild a checkout the user is working in; use a separate clone.
+If `local.md` exists next to this file, read it first: it says where ADA is on this machine. Otherwise look for `libada_disasm` (`.exe` on Windows) on `PATH`, in `$ADA_CLI`, and in the `build/` folder of any ADA checkout. If there is none, build it (`references/build.md`). Don't update or rebuild a checkout the user is working in; use a separate clone.
 
 ```sh
+export PATH="/path/to/mingw64/bin:$PATH"                 # MinGW builds: its libstdc++ first, or the CLI exits 127 silently
 ADA=/path/to/ADA/build/libada_disasm
 export SLEIGHHOME=/path/to/ADA/build/ghidra_sleigh_home   # on Windows use C:/... form
+export ADA_CLI="$ADA" ADA_LIBRARY=/path/to/ADA/build/ada.dll   # for adapy; libada.so on Linux
 export ADA_SYMBOL_CACHE=/path/to/scratch/symbols          # optional: keep caches out of the profile
 ```
 
