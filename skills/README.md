@@ -11,12 +11,6 @@ Personal [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills
 
 ## Install
 
-All skills, for every project (clone into your personal skills folder):
-
-```sh
-git clone https://github.com/TrippleAWap/claude-skills ~/.claude/skills
-```
-
-If `~/.claude/skills` already exists, clone elsewhere and copy the skill folders you want into it.
+All skills come with the [repo](../README.md#install), which lives in `~/.claude`.
 
 One skill: copy its folder to `~/.claude/skills/<name>/` (all projects) or `<project>/.claude/skills/<name>/` (one project). Start a new Claude Code session to pick it up.

@@ -9,11 +9,7 @@ Standards that [Claude Code](https://code.claude.com/docs) follows in every proj
 
 ## Install
 
-```sh
-git clone https://github.com/TrippleAWap/claude-standards ~/.claude/standards
-```
-
-Then add this line to `~/.claude/CLAUDE.md`, outside a code block, and start a new session:
+These come with the [repo](../README.md#install), which lives in `~/.claude`; its `CLAUDE.md` already imports them. Using only this folder: copy it to `~/.claude/standards/` and add this line to `~/.claude/CLAUDE.md`, outside a code block:
 
 ```
 @~/.claude/standards/coding.md
