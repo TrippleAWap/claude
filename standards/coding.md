@@ -69,9 +69,11 @@ These cost no clarity, so always do them:
 - **Lay out data for its use.** Contiguous arrays over pointer-linked nodes; order fields to avoid padding in types stored in bulk; smallest type that safely fits.
 - **Release** files, handles, goroutines, timers and subscriptions with the language's scoped cleanup.
 
-## 4. Optimize further only with a measurement
+## 4. Faster design first, low-level tricks only when measured
 
-Anything that costs clarity (pooling, caching, SIMD, unsafe, bit tricks, manual unrolling, struct-of-arrays, extra threads) needs a profile or benchmark showing it matters. Choosing the algorithm or data structure up front doesn't: reason from the sizes, as in section 3.
+**Design:** when one approach is materially faster or lighter than another, take it up front even if it is harder to write, prototypes included. That covers the algorithm, data structures, data layout, streaming and batching. Reason from the sizes, as in section 3; no benchmark needed unless the winner isn't obvious.
+
+**Low-level tricks:** pooling, SIMD, unsafe, bit tricks, manual unrolling, extra caches and extra threads need a profile or benchmark showing they matter:
 
 1. Measure a realistic input: time **and** allocations or peak memory.
 2. Fix the biggest cost, algorithm first, then allocations and I/O, then instructions.
